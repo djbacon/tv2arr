@@ -12,6 +12,19 @@ DEFAULTS = {
     "lookup_revision": 0,
 }
 
+HISTORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS history (
+    tmdb_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    seerr_id INTEGER,
+    is4k INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tmdb_id, is4k)
+)
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS listings (
@@ -40,14 +53,6 @@ CREATE TABLE IF NOT EXISTS listings (
     auto_match INTEGER NOT NULL DEFAULT 0,
     UNIQUE(source, source_id)
 );
-CREATE TABLE IF NOT EXISTS history (
-    tmdb_id INTEGER PRIMARY KEY,
-    title TEXT NOT NULL,
-    source TEXT NOT NULL,
-    recorded_at INTEGER NOT NULL,
-    outcome TEXT NOT NULL,
-    seerr_id INTEGER
-);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -59,7 +64,7 @@ CREATE TABLE IF NOT EXISTS events (
     new_count INTEGER,
     requested_count INTEGER
 );
-"""
+""" + HISTORY_SCHEMA + ";"
 
 
 def now_stamp():
@@ -82,6 +87,17 @@ class Storage:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            history_columns = {row["name"] for row in db.execute("PRAGMA table_info(history)")}
+            if "is4k" not in history_columns:
+                # Older releases used one global quality and one record per movie.
+                legacy_4k = bool(self.settings()["is4k"])
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("ALTER TABLE history RENAME TO history_legacy")
+                db.execute(HISTORY_SCHEMA)
+                db.execute(
+                    "INSERT INTO history SELECT *, ? FROM history_legacy", (legacy_4k,)
+                )
+                db.execute("DROP TABLE history_legacy")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(listings)")}
             if "matched_original_title" not in columns:
                 db.execute("ALTER TABLE listings ADD COLUMN matched_original_title TEXT NOT NULL DEFAULT ''")

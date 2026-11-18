@@ -172,14 +172,13 @@ def find_candidates(api, listing, title_override=""):
     return candidates[:12], next(iter(exact)) if len(exact) == 1 else None
 
 
-def existing_request(movie):
+def existing_request(movie, is4k=False):
     media = movie.get("mediaInfo") or {}
-    if media.get("status") == 6:
+    if media.get("status") == 6 or (is4k and media.get("status4k") == 6):
         return "Blocked in Seerr", None
-    # A request in either quality satisfies the one-request-per-movie policy.
     for req in media.get("requests") or []:
-        if req.get("status") in {1, 2, 5}:
+        if bool(req.get("is4k")) == is4k and req.get("status") in {1, 2, 5}:
             return "Already requested in Seerr", req.get("id")
-    if any(media.get(key) in {2, 3, 4, 5} for key in ("status", "status4k")):
+    if media.get("status4k" if is4k else "status") in {2, 3, 4, 5}:
         return "Already requested or available in Seerr", None
     return None, None

@@ -402,6 +402,203 @@ class IntegrationTest(unittest.TestCase):
     def test_default_sources_include_tv3_apollo_and_replay(self):
         self.assertEqual(set(Service(self.db).sources), {"tv3", "apollo", "replay"})
 
+    def save_source_choices(self, **choices):
+        return self.browser.post("/settings?tab=sources", data={
+            "csrf": self.csrf("/settings?tab=sources"), **choices,
+        }, follow_redirects=True)
+
+    def test_source_settings_list_every_source_and_save_without_seerr(self):
+        self.enable_apollo()
+        self.enable_replay()
+        self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": PASSWORD})
+        page = BeautifulSoup(self.browser.get("/settings?tab=sources").data, "html.parser")
+        self.assertEqual(page.select_one('.section-tabs [aria-current="page"]').get_text(), "Sources")
+        self.assertEqual([legend.get_text() for legend in page.select("legend")],
+                         [tv3.NAME, apollo.NAME, replay.NAME])
+        for slug in ("tv3", "apollo", "replay"):
+            self.assertTrue(page.select_one(f'input[name="{slug}_hd"]').has_attr("checked"))
+            self.assertFalse(page.select_one(f'input[name="{slug}_4k"]').has_attr("checked"))
+        self.assertEqual(self.browser.post("/settings?tab=sources").status_code, 403)
+        response = self.save_source_choices(tv3_hd="on", apollo_4k="on")
+        self.assertIn("Source settings saved", response.get_data(as_text=True))
+        self.assertFalse(self.db.settings()["url"])
+        restarted = Service(Storage(self.db.path))
+        self.assertEqual(restarted.request_qualities("tv3"), (False,))
+        self.assertEqual(restarted.request_qualities("apollo"), (True,))
+        self.assertEqual(restarted.request_qualities("replay"), ())
+        self.assertEqual(self.browser.get("/settings?tab=unknown").status_code, 404)
+
+    def test_general_settings_keep_source_choices_and_secret(self):
+        self.connect()
+        self.save_source_choices(tv3_4k="on")
+        response = self.browser.post("/settings", data={
+            "csrf": self.csrf("/settings"), "url": "http://seerr:5055/seerr/",
+            "api_key": "", "mode": "manual", "interval": 12, "limit": 3,
+        }, follow_redirects=True)
+        self.assertIn("Settings saved", response.get_data(as_text=True))
+        self.assertEqual(self.db.settings()["interval"], 12)
+        self.assertEqual(self.db.settings()["api_key"], API_KEY)
+        self.assertNotIn(API_KEY, response.get_data(as_text=True))
+        self.assertEqual(self.service.request_qualities("tv3"), (True,))
+
+    def test_both_qualities_are_independent_and_survive_restart(self):
+        self.connect()
+        self.scan()
+        self.save_source_choices(tv3_hd="on", tv3_4k="on")
+        self.assertEqual(self.service.request(1), "Request sent to Seerr")
+        self.assertEqual([post["is4k"] for post in self.posts], [False, True])
+        restarted = self.service_factory(Storage(self.db.path))
+        self.assertEqual(restarted.request(1), "Already in movie history")
+        self.assertEqual(len(self.posts), 2)
+        for headers in ({}, {"X-TV2ARR-Refresh": "1"}):
+            page = BeautifulSoup(self.browser.get("/movies", headers=headers).data, "html.parser")
+            self.assertEqual(len(page.select(".movie-card")), 1)
+            detail = BeautifulSoup(self.browser.get("/movies/1", headers=headers).data, "html.parser")
+            self.assertIn("HD request", detail.get_text())
+            self.assertIn("4K request", detail.get_text())
+            self.assertIsNone(detail.select_one('form[action$="/request"]'))
+        history = BeautifulSoup(self.browser.get("/history").data, "html.parser")
+        self.assertEqual([row.select("td")[3].get_text() for row in history.select("tbody tr")], ["HD", "4K"])
+
+    def test_enabling_second_quality_allows_manual_request_after_first(self):
+        self.connect()
+        self.scan()
+        self.service.request(1)
+        self.save_source_choices(tv3_hd="on", tv3_4k="on")
+        detail = BeautifulSoup(self.browser.get("/movies/1").data, "html.parser")
+        self.assertIsNotNone(detail.select_one('form[action$="/request"]'))
+        self.browser.post("/movies/1/request", data={"csrf": self.csrf("/movies/1")})
+        self.assertEqual([post["is4k"] for post in self.posts], [False, True])
+
+    def test_per_source_requests_and_disabled_sources_still_scan(self):
+        self.enable_apollo()
+        self.enable_replay()
+        self.connect("auto")
+        self.save_source_choices(tv3_4k="on", apollo_hd="on")
+        self.scan_all()
+        self.assertEqual([(p["mediaId"], p["is4k"]) for p in self.posts], [(101, True), (102, False)])
+        listing = self.db.rows("SELECT * FROM listings WHERE source='replay'")[0]
+        self.assertEqual(listing["match_state"], "ready")
+        with self.assertRaisesRegex(SeerrError, "Requests are disabled for this source"):
+            self.service.request(listing["id"])
+        detail = BeautifulSoup(self.browser.get(f'/movies/{listing["id"]}').data, "html.parser")
+        self.assertIn("Requests are disabled for this source", detail.get_text())
+        self.assertIsNone(detail.select_one('form[action$="/request"]'))
+
+    def test_both_qualities_share_scan_cap_and_deduplicate_across_sources(self):
+        self.enable_apollo((101, 102))
+        self.enable_replay((101,))
+        self.connect("auto")
+        self.save_source_choices(tv3_hd="on", tv3_4k="on", apollo_hd="on", apollo_4k="on", replay_4k="on")
+        self.db.set_config("settings", self.db.settings() | {"limit": 1})
+        for expected in (((101, False),), ((101, False), (101, True)),
+                         ((101, False), (101, True), (102, False)),
+                         ((101, False), (101, True), (102, False), (102, True))):
+            self.scan_all()
+            self.assertEqual([(p["mediaId"], p["is4k"]) for p in self.posts], list(expected))
+        self.scan_all()
+        self.assertEqual(len(self.posts), 4)
+        self.assertEqual(sum(row["requested_count"] for row in self.db.rows(
+            "SELECT requested_count FROM events WHERE kind='Scan'")), 4)
+
+    def test_saving_source_choices_in_auto_mode_schedules_existing_matches(self):
+        self.connect("auto")
+        self.scan_all()
+        self.assertEqual([p["is4k"] for p in self.posts], [False])
+        self.assertFalse(self.service.seerr_lookup_due(self.db.settings()))
+        self.save_source_choices(tv3_hd="on", tv3_4k="on")
+        self.assertTrue(self.service.seerr_lookup_due(self.db.settings()))
+        self.service.schedule_tick(now_stamp())
+        with self.service.scan_lock:
+            self.assertEqual([p["is4k"] for p in self.posts], [False, True])
+
+    def test_remote_request_in_one_quality_does_not_block_the_other(self):
+        self.connect()
+        self.scan()
+        original_api = self.fake_seerr
+        for remote_4k in (False, True):
+            with self.subTest(remote_4k=remote_4k):
+                self.db.write("DELETE FROM history")
+                self.posts.clear()
+                self.save_source_choices(tv3_hd="on", tv3_4k="on")
+
+                def remote_request(request):
+                    response = original_api(request)
+                    if request.url.path.endswith("/movie/101"):
+                        movie = response.json()
+                        movie["mediaInfo"] = {
+                            "status": 1 if remote_4k else 2, "status4k": 2 if remote_4k else 1,
+                            "requests": [{"id": 51, "status": 1, "is4k": remote_4k}],
+                        }
+                        return httpx.Response(200, json=movie)
+                    return response
+
+                self.fake_seerr = remote_request
+                self.service.request(1)
+                self.assertEqual([p["is4k"] for p in self.posts], [not remote_4k])
+                self.assertEqual(len(self.db.rows("SELECT * FROM history")), 2)
+
+    def test_legacy_history_migration_preserves_configured_quality(self):
+        self.connect()
+        self.scan()
+        for is4k in (False, True):
+            with self.subTest(is4k=is4k):
+                self.posts.clear()
+                self.db.set_config("settings", self.db.settings() | {"is4k": is4k})
+                with self.db.connect() as db:
+                    db.execute("DROP TABLE history")
+                    db.execute("""CREATE TABLE history (tmdb_id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                        source TEXT NOT NULL, recorded_at INTEGER NOT NULL, outcome TEXT NOT NULL, seerr_id INTEGER)""")
+                    db.execute("INSERT INTO history VALUES (101, 'Legacy movie', 'tv3', ?, 'Request sent to Seerr', 51)",
+                               (now_stamp(),))
+                migrated = Storage(self.db.path)
+                record = dict(migrated.rows("SELECT * FROM history")[0])
+                self.assertEqual(record["is4k"], is4k)
+                self.assertEqual(record["title"], "Legacy movie")
+                self.assertEqual(record["seerr_id"], 51)
+                restarted = self.service_factory(migrated)
+                self.assertEqual(restarted.request_qualities("tv3"), (is4k,))
+                self.assertEqual(restarted.request(1), "Already in movie history")
+                self.assertEqual(self.posts, [])
+                self.assertEqual(len(Storage(self.db.path).rows("SELECT * FROM history")), 1)
+
+    def test_uncertain_second_quality_keeps_first_and_reconciles_independently(self):
+        self.connect()
+        self.scan()
+        self.save_source_choices(tv3_hd="on", tv3_4k="on")
+        original_api = self.fake_seerr
+
+        def lost_4k_response(request):
+            response = original_api(request)
+            if request.method == "POST" and json.loads(request.content)["is4k"]:
+                raise httpx.ReadTimeout("simulated lost 4K response")
+            return response
+
+        self.fake_seerr = lost_4k_response
+        with self.assertRaises(SeerrError):
+            self.service.request(1)
+        self.assertEqual([r["outcome"] for r in self.db.rows("SELECT * FROM history ORDER BY is4k")],
+                         ["Request sent to Seerr", "Confirmation needed"])
+        detail = BeautifulSoup(self.browser.get("/movies/1").data, "html.parser")
+        self.assertEqual(detail.select_one('form[action$="/request"] button').get_text(), "Check Seerr again")
+        with self.assertRaisesRegex(SeerrError, "unconfirmed"):
+            self.service.request(1)
+        self.assertEqual(len(self.posts), 2)
+
+        def confirmed_4k(request):
+            response = original_api(request)
+            if request.url.path.endswith("/movie/101"):
+                movie = response.json()
+                movie["mediaInfo"] = {"status4k": 2, "requests": [{"id": 53, "status": 1, "is4k": True}]}
+                return httpx.Response(200, json=movie)
+            return response
+
+        self.fake_seerr = confirmed_4k
+        self.assertEqual(self.service.request(1), "Already requested in Seerr")
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual([r["outcome"] for r in self.db.rows("SELECT * FROM history ORDER BY is4k")],
+                         ["Request sent to Seerr", "Already requested in Seerr"])
+
     def enable_replay(self, ids=(103,)):
         self.service.sources[replay.SLUG] = replay
         self.replay_items = [
@@ -835,7 +1032,7 @@ class IntegrationTest(unittest.TestCase):
         self.source_ids.remove(101)
         self.db.write("UPDATE listings SET match_state='review', auto_match=0 WHERE id=2")
         self.db.write("UPDATE listings SET match_state='excluded', language='fr' WHERE id=3")
-        self.db.write("INSERT INTO history VALUES (104, 'Original 104', 'tv3', ?, 'Confirmation needed', NULL)",
+        self.db.write("INSERT INTO history VALUES (104, 'Original 104', 'tv3', ?, 'Confirmation needed', NULL, 0)",
                       (now_stamp(),))
         self.db.set_config("settings", self.db.settings() | {"mode": "auto"})
         self.scan()
@@ -1057,7 +1254,7 @@ class IntegrationTest(unittest.TestCase):
 
         now = int(datetime(2026, 11, 18, 4, tzinfo=RIGA).timestamp())
         self.db.write("UPDATE history SET recorded_at=?", (retention_cutoff(now) - 1,))
-        self.db.write("INSERT INTO history VALUES (102, 'Recent', 'tv3', ?, 'Confirmation needed', NULL)", (now,))
+        self.db.write("INSERT INTO history VALUES (102, 'Recent', 'tv3', ?, 'Confirmation needed', NULL, 0)", (now,))
         self.service.maintenance_if_due(now)
         self.service.maintenance_if_due(now + int(timedelta(hours=1).total_seconds()))
         self.assertEqual([record["tmdb_id"] for record in self.db.rows("SELECT * FROM history")], [102])

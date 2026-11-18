@@ -1,6 +1,31 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="hero"><div><h1>Settings</h1><p>Connect Seerr and choose how tv2arr handles matched films.</p></div></div>
+<nav class="filters section-tabs" aria-label="Settings sections">
+  {% for value, label in [('general','General'), ('sources','Sources')] %}
+  <a href="{{ url_for('settings', tab=value) }}"{% if tab == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if tab == 'sources' %}
+<form class="panel source-settings" method="post" action="{{ url_for('settings', tab='sources') }}" aria-labelledby="source-settings-heading">
+  {{ token() }}
+  <h2 id="source-settings-heading">Sources</h2>
+  <p class="muted">Choose which versions to request from each source. HD is enabled by default. Select both to request both versions, or clear both to disable requests from that source. All sources are still scanned.</p>
+  <div class="source-options">
+    {% for slug, source in sources.items() %}
+    <fieldset>
+      <legend>{{ source.NAME }}</legend>
+      <div class="source-qualities">
+        {% for quality, label in [('hd','HD requests'), ('4k','4K requests')] %}
+        <label class="choice" for="{{ slug }}-{{ quality }}"><input type="checkbox" id="{{ slug }}-{{ quality }}" name="{{ slug }}_{{ quality }}"{% if source_requests[slug][quality] %} checked{% endif %}>{{ label }}</label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    {% endfor %}
+  </div>
+  <button class="primary" type="submit">Save sources</button>
+</form>
+{% else %}
 <form class="columns settings" method="post" action="{{ url_for('settings') }}">
   {{ token() }}
   <section class="panel">
@@ -20,7 +45,6 @@
       <label for="user-id">Requesting user ID (optional)</label>
       <input id="user-id" name="user_id" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="10" value="{{ settings.user_id or '' }}">
     </div>
-    <div class="choice"><input type="checkbox" id="is4k" name="is4k"{% if settings.is4k %} checked{% endif %}><label for="is4k">Request the 4K version</label></div>
   </section>
   <section class="panel">
     <h2>Scans and requests</h2>
@@ -40,4 +64,5 @@
     <button type="submit" name="action" value="test">Test connection and save</button>
   </div>
 </form>
+{% endif %}
 {% endblock %}

@@ -186,8 +186,9 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         page = max(1, min(request.args.get("page", 1, type=int), 100_000))
         visibility = "l.ignored=1" if view == "ignored" else "l.present=1 AND l.ignored=0"
         listings = db.rows(
-            f"""SELECT l.*, h.outcome FROM listings l
-                LEFT JOIN history h ON h.tmdb_id=l.tmdb_id
+            f"""SELECT l.*, (SELECT h.outcome FROM history h WHERE h.tmdb_id=l.tmdb_id
+                    ORDER BY (h.outcome='Request sent to Seerr') DESC, h.is4k LIMIT 1) AS outcome
+                FROM listings l
                 WHERE {visibility} {filters[view]}
                 ORDER BY l.first_seen DESC, l.id LIMIT 25 OFFSET ?""",
             ((page - 1) * 24,),
@@ -200,10 +201,16 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
     def render_movie(listing, candidates=None, search="", error=None):
         if candidates is None:
             candidates = json.loads(listing["candidates"])
-        history = db.rows("SELECT * FROM history WHERE tmdb_id=?", (listing["tmdb_id"],))
+        history = db.rows("SELECT * FROM history WHERE tmdb_id=? ORDER BY is4k", (listing["tmdb_id"],))
+        qualities = service.request_qualities(listing["source"])
+        completed = {bool(row["is4k"]) for row in history if row["outcome"] != "Confirmation needed"}
         return render_live(
             "movie", title=movie_title(listing), movie=listing, candidates=candidates,
-            history=history[0] if history else None, mode=db.settings()["mode"],
+            mode=db.settings()["mode"],
+            quality_history=history, requests_enabled=bool(qualities),
+            request_pending=any(quality not in completed for quality in qualities),
+            confirmation_needed=any(row["outcome"] == "Confirmation needed" for row in history
+                                    if bool(row["is4k"]) in qualities),
             search=search, error=error,
         )
 
@@ -289,15 +296,38 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
 
     @app.route("/settings", methods=["GET", "POST"])
     def settings():
+        tab = request.args.get("tab", "general")
+        if tab not in {"general", "sources"}:
+            abort(404)
         if request.method == "POST":
+            if tab == "sources":
+                return save_sources()
             return save_settings()
-        return render_template("settings.html", title="Settings", settings=db.settings())
+        current = db.settings()
+        return render_template("settings.html", title="Settings", settings=current, tab=tab,
+                               source_requests=service.source_requests(current))
+
+    def save_sources():
+        with service.request_lock:
+            current = db.settings()
+            choices = {
+                slug: {quality: request.form.get(f"{slug}_{quality}") == "on" for quality in ("hd", "4k")}
+                for slug in service.sources
+            }
+            changed = choices != service.source_requests(current)
+            current["source_requests"] = choices
+            if changed and current["mode"] == "auto":
+                current["lookup_revision"] += 1
+            db.set_config("settings", current)
+        service.wake.set()
+        flash("Source settings saved.")
+        return redirect(url_for("settings", tab="sources"), code=303)
 
     def save_settings():
         with service.request_lock:
             current = db.settings()
             try:
-                proposed = parse_settings(current)
+                proposed = current | parse_settings(current)
             except ValueError as error:
                 flash(str(error), "error")
                 return redirect(url_for("settings"), code=303)
@@ -335,7 +365,7 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
                    FROM history h LEFT JOIN listings l ON l.id=(
                        SELECT id FROM listings WHERE tmdb_id=h.tmdb_id
                        ORDER BY (matched_original_title != '') DESC, id LIMIT 1
-                   ) ORDER BY h.recorded_at DESC, h.tmdb_id LIMIT 51 OFFSET ?""",
+                   ) ORDER BY h.recorded_at DESC, h.tmdb_id, h.is4k LIMIT 51 OFFSET ?""",
                 ((page - 1) * 50,),
             )
             context.update(records=records[:50], page=page, more=len(records) > 50)
@@ -380,5 +410,5 @@ def parse_settings(current):
     return {
         "url": url, "api_key": key, "connection": connection,
         "interval": interval, "mode": mode, "limit": limit,
-        "is4k": request.form.get("is4k") == "on", "user_id": user_id,
+        "user_id": user_id,
     }

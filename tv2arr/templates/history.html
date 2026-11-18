@@ -13,13 +13,14 @@
     {% if records %}
     <div class="activity-scroll" tabindex="0" role="region" aria-labelledby="movie-history">
       <table class="activity-table history-table" aria-labelledby="movie-history">
-        <thead><tr><th scope="col">Time</th><th scope="col">Movie</th><th scope="col">Source</th><th scope="col">Seerr ID</th><th scope="col">Result</th></tr></thead>
+        <thead><tr><th scope="col">Time</th><th scope="col">Movie</th><th scope="col">Source</th><th scope="col">Quality</th><th scope="col">Seerr ID</th><th scope="col">Result</th></tr></thead>
         <tbody>
           {% for record in records %}
           <tr>
             <td><time>{{ record.recorded_at|localtime }}</time></td>
             <td class="history-title"><strong lang="{{ record.language or '' }}">{{ record|movie_title }}</strong></td>
             <td>{{ sources[record.source].NAME if record.source in sources else record.source }}</td>
+            <td>{{ '4K' if record.is4k else 'HD' }}</td>
             <td>{{ record.seerr_id if record.seerr_id else '-' }}</td>
             <td>{{ record.outcome }}</td>
           </tr>

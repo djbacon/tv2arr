@@ -29,6 +29,19 @@ class Service:
         settings = self.db.settings() if settings is None else settings
         return self.seerr(settings["url"], settings["api_key"])
 
+    def source_requests(self, settings=None):
+        settings = self.db.settings() if settings is None else settings
+        saved = settings.get("source_requests", {})
+        legacy_4k = bool(settings["is4k"])
+        return {
+            slug: saved.get(slug, {"hd": not legacy_4k, "4k": legacy_4k})
+            for slug in self.sources
+        }
+
+    def request_qualities(self, source, settings=None):
+        choices = self.source_requests(settings).get(source, {})
+        return tuple(is4k for key, is4k in (("hd", False), ("4k", True)) if choices.get(key))
+
     def source_client(self):
         return httpx.Client(
             timeout=10, trust_env=False, transport=self.source_transport,
@@ -165,27 +178,30 @@ class Service:
         listings = self.db.rows(
             """SELECT l.* FROM listings l WHERE l.source=? AND l.present=1 AND l.ignored=0
                AND l.match_state='ready' AND l.tmdb_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM history h WHERE h.tmdb_id=l.tmdb_id)
                ORDER BY l.first_seen DESC, l.id""",
             (source,),
         )
         count = 0
         for listing in listings:
-            if count >= settings["limit"]:
-                break
-            try:
-                outcome = self.request(listing["id"], automatic=True)
-                count += outcome == "Request sent to Seerr"
-            except SeerrError as error:
-                self.db.event("Scan", f"Automatic request: {error}", False, source=source)
-                break
+            for is4k in self.request_qualities(source, settings):
+                if count >= settings["limit"]:
+                    return count
+                if self.db.rows("SELECT 1 FROM history WHERE tmdb_id=? AND is4k=?",
+                                (listing["tmdb_id"], is4k)):
+                    continue
+                try:
+                    outcome = self.request(listing["id"], automatic=True, is4k=is4k)
+                    count += outcome == "Request sent to Seerr"
+                except SeerrError as error:
+                    self.db.event("Scan", f"Automatic request: {error}", False, source=source)
+                    return count
         return count
 
-    def request(self, listing_id, automatic=False):
+    def request(self, listing_id, automatic=False, is4k=None):
         with self.request_lock:
-            return self._request(listing_id, automatic)
+            return self._request(listing_id, automatic, is4k)
 
-    def _request(self, listing_id, automatic):
+    def _request(self, listing_id, automatic, is4k=None):
         settings = self.db.settings()
         listing = self.db.movie(listing_id)
         if listing and listing["ignored"]:
@@ -196,8 +212,19 @@ class Service:
             raise SeerrError("Choose a movie with verified Latvian or English original audio first.")
         if automatic and not listing["present"]:
             raise SeerrError("This movie is no longer listed on the source.")
+        qualities = self.request_qualities(listing["source"], settings)
+        if not qualities or (is4k is not None and is4k not in qualities):
+            raise SeerrError("Requests are disabled for this source. Enable HD or 4K in Settings → Sources.")
+        if is4k is not None:
+            qualities = (is4k,)
+        outcomes = [self._request_quality(listing, settings | {"is4k": quality}) for quality in qualities]
+        return "Request sent to Seerr" if "Request sent to Seerr" in outcomes else outcomes[-1]
+
+    def _request_quality(self, listing, settings):
+        listing_id = listing["id"]
         tmdb_id = listing["tmdb_id"]
-        previous = self.db.rows("SELECT outcome FROM history WHERE tmdb_id=?", (tmdb_id,))
+        is4k = settings["is4k"]
+        previous = self.db.rows("SELECT outcome FROM history WHERE tmdb_id=? AND is4k=?", (tmdb_id, is4k))
         if previous and previous[0]["outcome"] != "Confirmation needed":
             return "Already in movie history"
 
@@ -210,29 +237,29 @@ class Service:
                 self.db.write("UPDATE listings SET matched_original_title=? WHERE id=?",
                               (movie["originalTitle"], listing_id))
                 listing = self.db.movie(listing_id)
-            existing, seerr_id = existing_request(movie)
+            existing, seerr_id = existing_request(movie, is4k)
             if existing:
-                self.record(listing, existing, seerr_id)
+                self.record(listing, existing, seerr_id, is4k=is4k)
                 return existing
             if previous:
                 raise SeerrError("The earlier submission is still unconfirmed. No duplicate was sent.")
 
-            self.record(listing, "Confirmation needed")
+            self.record(listing, "Confirmation needed", is4k=is4k)
             try:
                 seerr_id = api.submit(tmdb_id, settings)
             except SeerrError as error:
                 if not error.uncertain:
-                    self.db.write("DELETE FROM history WHERE tmdb_id=?", (tmdb_id,))
+                    self.db.write("DELETE FROM history WHERE tmdb_id=? AND is4k=?", (tmdb_id, is4k))
                 raise
-            self.record(listing, "Request sent to Seerr", seerr_id)
+            self.record(listing, "Request sent to Seerr", seerr_id, is4k=is4k)
             return "Request sent to Seerr"
 
-    def record(self, listing, outcome, seerr_id=None):
+    def record(self, listing, outcome, seerr_id=None, *, is4k=False):
         self.db.write(
-            """INSERT INTO history VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(tmdb_id) DO UPDATE SET title=excluded.title,
+            """INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(tmdb_id, is4k) DO UPDATE SET title=excluded.title,
                    outcome=excluded.outcome, seerr_id=excluded.seerr_id""",
-            (listing["tmdb_id"], movie_title(listing), listing["source"], now_stamp(), outcome, seerr_id),
+            (listing["tmdb_id"], movie_title(listing), listing["source"], now_stamp(), outcome, seerr_id, is4k),
         )
 
     def maintenance_if_due(self, now):
