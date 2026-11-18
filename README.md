@@ -40,7 +40,7 @@ docker compose up -d --force-recreate tv2arr
 
 Use your configured IDs instead of `1000:1000` when different. No image rebuild is needed for this user/group change.
 
-Releases ship `compose.example.yaml`; your customized `compose.yaml` is untracked local/server configuration and should be preserved during uploads. When upgrading to a new version, update only the `image` tag and `build.args.TV2ARR_VERSION` in your existing `compose.yaml` to match `VERSION`, and compare the example for any other required configuration changes. Run `docker compose up -d --build` after uploading an updated release. Keep `./data` to preserve settings and history.
+Releases ship `compose.example.yaml`; your customized `compose.yaml` is untracked local/server configuration and should be preserved during uploads. Compose uses the stable local image name `tv2arr:local`; the application version comes from `VERSION` and is checked against the Python package during the image build. No Compose version edits are needed between releases. For an older installation, change `image` to `tv2arr:local` and remove `build.args.TV2ARR_VERSION` once, retaining `build.context: .` and your other settings. Older configurations that still pass that argument also build successfully; its value is ignored. Compare the example for any other required configuration changes, then run `docker compose up -d --build` after uploading an updated release. Keep `./data` to preserve settings and history.
 
 ### Moving an existing installation to ./data
 
