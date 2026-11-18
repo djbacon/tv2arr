@@ -13,6 +13,9 @@
         {% if requested %}
         <span class="request-badge{% if already_in_seerr %} request-badge-existing{% endif %}" role="img" aria-label="{{ movie.outcome }}">{{ icon('circle-check') }}</span>
         {% endif %}
+        {% if movie.language %}
+        <span class="language-badge{% if movie.language in languages %} language-badge-supported{% endif %}" title="Original language: {{ languages.get(movie.language, movie.language|upper) }}{% if movie.language not in languages %} (unsupported){% endif %}">{{ movie.language|upper }}</span>
+        {% endif %}
       </div>
       <div class="movie-copy">
         <h2 lang="{{ movie|title_language }}">{{ movie|movie_title }}</h2>
