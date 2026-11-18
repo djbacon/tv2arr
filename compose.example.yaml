@@ -1,6 +1,7 @@
 services:
   tv2arr:
     image: tv2arr:v0.12.0
+    user: "${PUID:-1000}:${PGID:-1000}"
     build:
       context: .
       args:

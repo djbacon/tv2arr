@@ -4,8 +4,8 @@ tv2arr watches the latest movies section of [TV3 Play](https://play.tv3.lv/filma
 
 ## Run on your LAN
 
-1. Copy `.env.example` to `.env`. Set the Docker host's private IPv4 address, the permitted LAN subnet in CIDR notation, and an administrator password of at least 12 characters. A random password can be generated with `openssl rand -hex 24`. Keep the file private (`chmod 600 .env`).
-2. For a first installation, copy `compose.example.yaml` to `compose.yaml` and customize it for your server. Create the data directory beside that file with `sudo install -d -m 0700 -o 10001 ./data`, then run `docker compose up -d --build` on the Docker host. Keep an existing `compose.yaml` when updating.
+1. Copy `.env.example` to `.env`. Set the Docker host's private IPv4 address, the permitted LAN subnet in CIDR notation, and an administrator password of at least 12 characters. Set `PUID` and `PGID` to the host account's numeric user/group IDs (`id -u` and `id -g`); both default to 1000. A random password can be generated with `openssl rand -hex 24`. Keep the file private (`chmod 600 .env`).
+2. For a first installation, copy `compose.example.yaml` to `compose.yaml` and customize it for your server. Create the data directory beside that file with `sudo install -d -m 0700 -o 1000 -g 1000 ./data`, replacing the IDs if you configured different `PUID`/`PGID` values. Then run `docker compose up -d --build` on the Docker host. Keep an existing `compose.yaml` when updating.
 3. From a permitted LAN device, open `http://<host-lan-ip>:8080` and sign in.
 4. In **Settings**, enter your Seerr base URL and its API key from **Settings → General** in Seerr. Choose **Test connection and save**. The URL must be reachable from the tv2arr container. If Seerr is in another Compose project, use its published LAN URL or connect both services to a shared Docker network and use its service name. Check that Seerr has a working Radarr configuration.
 5. The first scan starts after settings are saved. You can also use **Scan now** on the overview. Open **Movies** or **Review queue** to verify matches and request eligible films.
@@ -28,7 +28,17 @@ Compose publishes the UI on the configured host IPv4 address and the app checks 
 
 ## Storage and updates
 
-The `./data` directory beside `compose.yaml` holds the SQLite database, bind-mounted at `/data` in the container. It must be writable by UID 10001. It includes the Seerr API key, so protect directory backups. For a file-level backup, stop tv2arr before copying `./data` and start the service again afterward. The directory is excluded from Git and the Docker build context.
+The `./data` directory beside `compose.yaml` holds the SQLite database, bind-mounted at `/data` in the container. Compose runs the service as `${PUID:-1000}:${PGID:-1000}`; the directory and its contents must be owned by those IDs and writable by that user. It includes the Seerr API key, so protect directory backups. For a file-level backup, stop tv2arr before copying `./data` and start the service again afterward. The directory is excluded from Git and the Docker build context.
+
+When changing the user/group for an existing installation, add the `user` setting to your server's `compose.yaml` and set `PUID`/`PGID` in its existing `.env`. Stop tv2arr, update ownership, and recreate its container. For the default IDs:
+
+```sh
+docker compose stop tv2arr
+sudo chown -R 1000:1000 ./data
+docker compose up -d --force-recreate tv2arr
+```
+
+Use your configured IDs instead of `1000:1000` when different. No image rebuild is needed for this user/group change.
 
 Releases ship `compose.example.yaml`; your customized `compose.yaml` is untracked local/server configuration and should be preserved during uploads. When upgrading to a new version, update only the `image` tag and `build.args.TV2ARR_VERSION` in your existing `compose.yaml` to match `VERSION`, and compare the example for any other required configuration changes. Run `docker compose up -d --build` after uploading an updated release. Keep `./data` to preserve settings and history.
 
@@ -40,11 +50,11 @@ While the old storage mount is still configured, stop the service without removi
 docker compose stop tv2arr
 mkdir -p ./data
 docker compose cp tv2arr:/data/. ./data
-sudo chown -R 10001 ./data
+sudo chown -R 1000:1000 ./data
 sudo chmod 700 ./data
 ```
 
-In your existing server `compose.yaml`, change the service's storage mapping to `./data:/data` and remove the old top-level named volume declaration. Recreate the container with `docker compose up -d --force-recreate tv2arr`. This mount change does not require an image rebuild. Verify that settings and history are present before removing any old Docker volume.
+Use your configured `PUID:PGID` instead of `1000:1000` when different. In your existing server `compose.yaml`, change the service's storage mapping to `./data:/data` and remove the old top-level named volume declaration. Recreate the container with `docker compose up -d --force-recreate tv2arr`. This mount change does not require an image rebuild. Verify that settings and history are present before removing any old Docker volume.
 
 Matched movies use their TMDB poster supplied through Seerr, falling back to the source image when no poster is available. Scans fetch posters for existing matches that have not had one checked yet. The interface bundles the Font Awesome Free 7.2.0 solid font and its license locally.
 
