@@ -12,7 +12,7 @@ services:
       TV2ARR_LAN_CIDR: "${TV2ARR_LAN_CIDR:?Set the allowed LAN subnet}"
       TV2ARR_ADMIN_PASSWORD: "${TV2ARR_ADMIN_PASSWORD:?Set a local administrator password}"
     volumes:
-      - tv2arr-data:/data
+      - ./data:/data
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -28,5 +28,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-volumes:
-  tv2arr-data:

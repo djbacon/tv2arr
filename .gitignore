@@ -1,5 +1,6 @@
 .env
 /compose.yaml
+/data/
 .venv/
 __pycache__/
 *.py[cod]
