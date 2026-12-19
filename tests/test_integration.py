@@ -153,10 +153,15 @@ class IntegrationTest(unittest.TestCase):
     def submit_connection(self, mode="manual"):
         response = self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": PASSWORD})
         self.assertEqual(response.status_code, 303)
-        return self.browser.post("/settings", data={
+        response = self.browser.post("/settings?tab=connections", data={
             "csrf": self.csrf("/settings"), "url": "http://seerr:5055/seerr/",
-            "api_key": API_KEY, "mode": mode, "interval": 6, "limit": 2, "action": "test",
+            "api_key": API_KEY, "action": "test",
         }, follow_redirects=True)
+        if self.db.settings()["url"]:
+            self.browser.post("/settings?tab=requests", data={
+                "csrf": self.csrf("/settings?tab=requests"), "mode": mode, "interval": 6, "limit": 2,
+            })
+        return response
 
     def connect(self, mode="manual"):
         response = self.submit_connection(mode)
@@ -428,18 +433,78 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(restarted.request_qualities("replay"), ())
         self.assertEqual(self.browser.get("/settings?tab=unknown").status_code, 404)
 
-    def test_general_settings_keep_source_choices_and_secret(self):
+    def test_request_settings_keep_source_choices_and_secret(self):
         self.connect()
         self.save_source_choices(tv3_4k="on")
-        response = self.browser.post("/settings", data={
-            "csrf": self.csrf("/settings"), "url": "http://seerr:5055/seerr/",
-            "api_key": "", "mode": "manual", "interval": 12, "limit": 3,
+        response = self.browser.post("/settings?tab=requests", data={
+            "csrf": self.csrf("/settings?tab=requests"), "mode": "manual", "interval": 12, "limit": 3,
         }, follow_redirects=True)
         self.assertIn("Settings saved", response.get_data(as_text=True))
         self.assertEqual(self.db.settings()["interval"], 12)
         self.assertEqual(self.db.settings()["api_key"], API_KEY)
         self.assertNotIn(API_KEY, response.get_data(as_text=True))
         self.assertEqual(self.service.request_qualities("tv3"), (True,))
+
+    def test_settings_tabs_show_only_their_own_fields(self):
+        self.connect()
+        for tab, label, fields in (
+            ("connections", "Connections", {"url", "api_key", "user_id"}),
+            ("requests", "Scans & Requests", {"interval", "mode", "limit"}),
+            ("sources", "Sources", {"tv3_hd", "tv3_4k"}),
+        ):
+            with self.subTest(tab=tab):
+                page = BeautifulSoup(self.browser.get(f"/settings?tab={tab}").data, "html.parser")
+                navigation = page.select_one('.section-tabs')
+                self.assertEqual([link.get_text() for link in navigation.select("a")],
+                                 ["Connections", "Scans & Requests", "Sources"])
+                self.assertEqual(navigation.select_one('[aria-current="page"]').get_text(), label)
+                form = page.select_one("form.settings")
+                self.assertEqual(form["action"], f"/settings?tab={tab}")
+                self.assertEqual({field["name"] for field in form.select('input:not([type="hidden"])')}, fields)
+                self.assertNotIn(API_KEY, str(page))
+        for url in ("/settings", "/settings?tab=general"):
+            page = BeautifulSoup(self.browser.get(url).data, "html.parser")
+            self.assertEqual(page.select_one('.section-tabs [aria-current="page"]').get_text(), "Connections")
+
+    def test_scans_can_be_saved_before_connecting_seerr(self):
+        self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": PASSWORD})
+        response = self.browser.post("/settings?tab=requests", data={
+            "csrf": self.csrf("/settings?tab=requests"), "mode": "preview", "interval": 12, "limit": 7,
+        })
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.location, "/settings?tab=requests")
+        current = self.db.settings()
+        self.assertEqual((current["mode"], current["interval"], current["limit"]), ("preview", 12, 7))
+        self.assertEqual((current["url"], current["api_key"]), ("", ""))
+
+    def test_connection_saves_keep_scan_settings_and_saved_key(self):
+        self.connect("auto")
+        self.save_source_choices(tv3_4k="on")
+        current = self.db.settings()
+        response = self.browser.post("/settings?tab=connections", data={
+            "csrf": self.csrf("/settings"), "url": current["url"], "api_key": "", "user_id": "12",
+            "mode": "preview", "interval": "168", "limit": "50",
+        })
+        self.assertEqual(response.location, "/settings?tab=connections")
+        saved = self.db.settings()
+        self.assertEqual(saved, current | {"user_id": 12})
+        response = self.browser.post("/settings?tab=connections", data={
+            "csrf": self.csrf("/settings"), "url": "http://different-seerr:5055", "api_key": "",
+        }, follow_redirects=True)
+        self.assertIn("Enter the API key when changing", response.get_data(as_text=True))
+        self.assertEqual(self.db.settings(), saved)
+
+    def test_invalid_scan_options_stay_on_scan_tab_and_preserve_all_settings(self):
+        self.connect()
+        current = self.db.settings()
+        for overrides in ({"interval": 0}, {"limit": 51}, {"mode": "unknown"}):
+            with self.subTest(overrides=overrides):
+                response = self.browser.post("/settings?tab=requests", data={
+                    "csrf": self.csrf("/settings?tab=requests"), "mode": "manual", "interval": 6, "limit": 2,
+                    "url": "http://different-seerr:5055", "api_key": "should-not-be-saved", **overrides,
+                })
+                self.assertEqual(response.location, "/settings?tab=requests")
+                self.assertEqual(self.db.settings(), current)
 
     def test_both_qualities_are_independent_and_survive_restart(self):
         self.connect()
@@ -708,7 +773,7 @@ class IntegrationTest(unittest.TestCase):
                 self.assertIn(replay.POSTER_ORIGIN, response.headers["Content-Security-Policy"])
                 overview = self.browser.get("/", headers=headers).get_data(as_text=True)
                 self.assertIn(replay.NAME, BeautifulSoup(overview, "html.parser").select_one(".hero p").get_text())
-        for url in ("/", "/movies", "/settings"):
+        for url in ("/", "/movies", "/settings?tab=requests"):
             self.assertIn("TV3 Play, Apollo Kino, REplay.lv", self.browser.get(url).get_data(as_text=True))
 
     def test_apollo_catalogue_enriches_without_seerr_or_detail_requests(self):
@@ -1224,7 +1289,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertTrue(self.service.scan_async())
         with self.service.scan_lock:
             self.assertFalse(self.service.seerr_lookup_due(self.db.settings()))
-        response = self.browser.post("/settings", data={
+        response = self.browser.post("/settings?tab=requests", data={
             "csrf": self.csrf("/settings"), "url": "http://seerr:5055/seerr/",
             "api_key": "", "mode": "auto", "interval": 6, "limit": 2, "action": "save",
         })

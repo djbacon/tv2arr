@@ -2,12 +2,12 @@
 {% block content %}
 <div class="hero"><div><h1>Settings</h1><p>Connect Seerr and choose how tv2arr handles matched films.</p></div></div>
 <nav class="filters section-tabs" aria-label="Settings sections">
-  {% for value, label in [('general','General'), ('sources','Sources')] %}
+  {% for value, label in [('connections','Connections'), ('requests','Scans & Requests'), ('sources','Sources')] %}
   <a href="{{ url_for('settings', tab=value) }}"{% if tab == value %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
 {% if tab == 'sources' %}
-<form class="panel source-settings" method="post" action="{{ url_for('settings', tab='sources') }}" aria-labelledby="source-settings-heading">
+<form class="panel settings" method="post" action="{{ url_for('settings', tab='sources') }}" aria-labelledby="source-settings-heading">
   {{ token() }}
   <h2 id="source-settings-heading">Sources</h2>
   <p class="muted">Choose which versions to request from each source. HD is enabled by default. Select both to request both versions, or clear both to disable requests from that source. All sources are still scanned.</p>
@@ -25,43 +25,46 @@
   </div>
   <button class="primary" type="submit">Save sources</button>
 </form>
-{% else %}
-<form class="columns settings" method="post" action="{{ url_for('settings') }}">
+{% elif tab == 'connections' %}
+<form class="panel settings" method="post" action="{{ url_for('settings', tab='connections') }}" aria-labelledby="connection-heading">
   {{ token() }}
-  <section class="panel">
-    <h2>Seerr connection</h2>
-    <p class="muted">{{ settings.connection }}</p>
-    <div class="field">
-      <label for="seerr-url">Seerr URL</label>
-      <input type="url" id="seerr-url" name="url" value="{{ settings.url }}" required aria-describedby="url-hint" maxlength="512" spellcheck="false" autocapitalize="none">
-      <span id="url-hint" class="muted">Use a URL the tv2arr container can reach, such as http://192.168.1.20:5055.</span>
-    </div>
-    <div class="field">
-      <label for="api-key">Seerr API key</label>
-      <input id="api-key" name="api_key" type="password" maxlength="512" aria-describedby="key-hint" autocomplete="off"{% if not settings.api_key %} required{% endif %}>
-      <span id="key-hint" class="muted">{% if settings.api_key %}A key is saved. Leave this blank to keep it for this URL.{% else %}Find the API key in Seerr under Settings, then General.{% endif %}</span>
-    </div>
-    <div class="field">
-      <label for="user-id">Requesting user ID (optional)</label>
-      <input id="user-id" name="user_id" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="10" value="{{ settings.user_id or '' }}">
-    </div>
-  </section>
-  <section class="panel">
-    <h2>Scans and requests</h2>
-    <p class="muted">{{ source_names }} · Original language must be Latvian or English.</p>
-    <div class="field"><label for="interval">Scan interval (hours)</label><input id="interval" name="interval" type="number" min="1" max="168" value="{{ settings.interval }}" required></div>
-    <fieldset>
-      <legend>Request mode</legend>
-      {% for value, label in [('manual','Manual requests'), ('preview','Preview only'), ('auto','Request all eligible matches automatically')] %}
-      <div class="choice"><input type="radio" id="mode-{{ value }}" name="mode" value="{{ value }}"{% if settings.mode == value %} checked{% endif %}><label for="mode-{{ value }}">{{ label }}</label></div>
-      {% endfor %}
-    </fieldset>
-    <div class="field"><label for="limit">Automatic requests per scan</label><input id="limit" name="limit" type="number" min="1" max="50" value="{{ settings.limit }}" required></div>
-    <p class="muted">History expires after one year. Cleanup runs daily at 04:00 Riga time.</p>
-  </section>
+  <h2 id="connection-heading">Seerr connection</h2>
+  <p class="muted">{{ settings.connection }}</p>
+  <div class="field">
+    <label for="seerr-url">Seerr URL</label>
+    <input type="url" id="seerr-url" name="url" value="{{ settings.url }}" required aria-describedby="url-hint" maxlength="512" spellcheck="false" autocapitalize="none">
+    <span id="url-hint" class="muted">Use a URL the tv2arr container can reach, such as http://192.168.1.20:5055.</span>
+  </div>
+  <div class="field">
+    <label for="api-key">Seerr API key</label>
+    <input id="api-key" name="api_key" type="password" maxlength="512" aria-describedby="key-hint" autocomplete="off"{% if not settings.api_key %} required{% endif %}>
+    <span id="key-hint" class="muted">{% if settings.api_key %}A key is saved. Leave this blank to keep it for this URL.{% else %}Find the API key in Seerr under Settings, then General.{% endif %}</span>
+  </div>
+  <div class="field">
+    <label for="user-id">Requesting user ID (optional)</label>
+    <input id="user-id" name="user_id" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="10" value="{{ settings.user_id or '' }}">
+  </div>
   <div class="actions">
-    <button class="primary" type="submit" name="action" value="save">Save settings</button>
+    <button class="primary" type="submit" name="action" value="save">Save connections</button>
     <button type="submit" name="action" value="test">Test connection and save</button>
+  </div>
+</form>
+{% else %}
+<form class="panel settings" method="post" action="{{ url_for('settings', tab='requests') }}" aria-labelledby="requests-heading">
+  {{ token() }}
+  <h2 id="requests-heading">Scans &amp; Requests</h2>
+  <p class="muted">{{ source_names }} · Original language must be Latvian or English.</p>
+  <div class="field"><label for="interval">Scan interval (hours)</label><input id="interval" name="interval" type="number" min="1" max="168" value="{{ settings.interval }}" required></div>
+  <fieldset>
+    <legend>Request mode</legend>
+    {% for value, label in [('manual','Manual requests'), ('preview','Preview only'), ('auto','Request all eligible matches automatically')] %}
+    <div class="choice"><input type="radio" id="mode-{{ value }}" name="mode" value="{{ value }}"{% if settings.mode == value %} checked{% endif %}><label for="mode-{{ value }}">{{ label }}</label></div>
+    {% endfor %}
+  </fieldset>
+  <div class="field"><label for="limit">Automatic requests per scan</label><input id="limit" name="limit" type="number" min="1" max="50" value="{{ settings.limit }}" required></div>
+  <p class="muted">History expires after one year. Cleanup runs daily at 04:00 Riga time.</p>
+  <div class="actions">
+    <button class="primary" type="submit">Save scans and requests</button>
   </div>
 </form>
 {% endif %}

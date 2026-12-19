@@ -55,7 +55,8 @@ h2 { font-size: 1.15rem; line-height: 1.35; }
 .hero p, .muted { color: var(--muted); }
 .hero p { margin-block-end: 0; }
 .columns { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
-.settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings { max-inline-size: 48rem; }
+.settings .actions { margin-block-start: 1rem; }
 .source-options { display: grid; gap: 1rem; margin-block: 1.25rem; }
 .source-qualities { display: flex; flex-wrap: wrap; gap: .5rem 2rem; }
 .source-qualities label { min-inline-size: 10rem; min-block-size: 3rem; padding: .5rem; cursor: pointer; }

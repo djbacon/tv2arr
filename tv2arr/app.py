@@ -296,13 +296,15 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
 
     @app.route("/settings", methods=["GET", "POST"])
     def settings():
-        tab = request.args.get("tab", "general")
-        if tab not in {"general", "sources"}:
+        tab = request.args.get("tab", "connections")
+        if tab == "general":
+            tab = "connections"
+        if tab not in {"connections", "requests", "sources"}:
             abort(404)
         if request.method == "POST":
             if tab == "sources":
                 return save_sources()
-            return save_settings()
+            return save_settings(tab)
         current = db.settings()
         return render_template("settings.html", title="Settings", settings=current, tab=tab,
                                source_requests=service.source_requests(current))
@@ -323,15 +325,16 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         flash("Source settings saved.")
         return redirect(url_for("settings", tab="sources"), code=303)
 
-    def save_settings():
+    def save_settings(tab):
         with service.request_lock:
             current = db.settings()
             try:
-                proposed = current | parse_settings(current)
+                proposed = current | (parse_connection_settings(current) if tab == "connections"
+                                      else parse_request_settings())
             except ValueError as error:
                 flash(str(error), "error")
-                return redirect(url_for("settings"), code=303)
-            test_connection = request.form.get("action") == "test"
+                return redirect(url_for("settings", tab=tab), code=303)
+            test_connection = tab == "connections" and request.form.get("action") == "test"
             connection_changed = (proposed["url"], proposed["api_key"]) != (current["url"], current["api_key"])
             enabling_auto = current["mode"] != "auto" and proposed["mode"] == "auto"
             proposed["lookup_revision"] = current["lookup_revision"] + int(
@@ -345,12 +348,12 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
                     flash("Seerr connection verified and settings saved. Movie lookup will run shortly.")
                 except SeerrError as error:
                     flash(str(error) + " Settings were not saved.", "error")
-                    return redirect(url_for("settings"), code=303)
+                    return redirect(url_for("settings", tab=tab), code=303)
             else:
                 flash("Settings saved.")
             db.set_config("settings", proposed)
         service.wake.set()
-        return redirect(url_for("settings"), code=303)
+        return redirect(url_for("settings", tab=tab), code=303)
 
     @app.get("/history")
     def history():
@@ -384,7 +387,7 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
     return app
 
 
-def parse_settings(current):
+def parse_connection_settings(current):
     url = base_url(request.form.get("url", ""))
     key = request.form.get("api_key", "").strip()
     if len(key) > 512 or (key and (not key.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in key))):
@@ -395,20 +398,20 @@ def parse_settings(current):
     key = key or current["api_key"]
     if not key:
         raise ValueError("Enter the Seerr API key.")
+    user_id_raw = request.form.get("user_id", "").strip()
+    user_id = request.form.get("user_id", type=int)
+    if user_id_raw and (not user_id or not 0 < user_id < 2**31):
+        raise ValueError("Enter a valid Seerr user ID or leave it blank.")
+    connection = current["connection"] if (url, key) == (current["url"], current["api_key"]) else "Not tested"
+    return {"url": url, "api_key": key, "connection": connection, "user_id": user_id}
+
+
+def parse_request_settings():
     interval = request.form.get("interval", type=int)
     limit = request.form.get("limit", type=int)
     mode = request.form.get("mode")
-    user_id_raw = request.form.get("user_id", "").strip()
-    user_id = request.form.get("user_id", type=int)
     if not (interval and 1 <= interval <= 168 and limit and 1 <= limit <= 50):
         raise ValueError("Pick a scan interval of 1–168 hours and a request limit of 1–50.")
     if mode not in {"manual", "auto", "preview"}:
         raise ValueError("Select a request mode.")
-    if user_id_raw and (not user_id or not 0 < user_id < 2**31):
-        raise ValueError("Enter a valid Seerr user ID or leave it blank.")
-    connection = current["connection"] if (url, key) == (current["url"], current["api_key"]) else "Not tested"
-    return {
-        "url": url, "api_key": key, "connection": connection,
-        "interval": interval, "mode": mode, "limit": limit,
-        "user_id": user_id,
-    }
+    return {"interval": interval, "mode": mode, "limit": limit}
