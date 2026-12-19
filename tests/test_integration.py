@@ -37,7 +37,6 @@ class IntegrationTest(unittest.TestCase):
         self.apollo_feed = []
         self.replay_items = []
         self.replay_failed_page = None
-        self.replay_failed_details = set()
         self.source_calls = []
         self.config = {
             "TESTING": True, "DATA_DIR": data.name, "ADMIN_PASSWORD": PASSWORD,
@@ -58,25 +57,15 @@ class IntegrationTest(unittest.TestCase):
         self.source_calls.append(str(request.url))
         if str(request.url) == apollo.FEED_URL:
             return httpx.Response(200, json=self.apollo_feed)
-        if request.url.host == "replay.lsm.lv" and request.url.path == "/graphql":
-            variables = json.loads(request.url.params["variables"])
-            if "page" in variables:
-                page = variables["page"]
-                if page == self.replay_failed_page:
-                    return httpx.Response(503)
-                return httpx.Response(200, json={"data": {"media": {
-                    "total": len(self.replay_items), "data": self.replay_items[(page - 1) * 24:page * 24],
-                }}})
-            sid = variables["id"]
-            if sid in self.replay_failed_details:
+        if request.url.host == "telpa.lsm.lv" and request.url.path == "/api/products/vods":
+            start = int(request.url.params["firstResult"])
+            limit = int(request.url.params["maxResults"])
+            if start // limit + 1 == self.replay_failed_page:
                 return httpx.Response(503)
-            item = next(i for i in self.replay_items if i["external_id"] == sid)
-            return httpx.Response(200, json={"data": {"viewMedia": {
-                "mediaItem": item, "metadata": [
-                    {"name": "title-original", "values": [{"title": f"Original {sid}"}]},
-                    {"name": "year", "values": [{"title": "2024"}]},
-                ],
-            }}})
+            return httpx.Response(200, json={
+                "meta": {"totalCount": len(self.replay_items), "firstResult": start, "maxResults": limit},
+                "items": self.replay_items[start:start + limit],
+            })
         if request.url.path == "/filmas/":
             cards = "".join(
                 f'<h3 class="tv3-post-title"><a href="/filmas/filma-{sid}/">Filma {sid}</a></h3>'
@@ -668,32 +657,33 @@ class IntegrationTest(unittest.TestCase):
         self.service.sources[replay.SLUG] = replay
         self.replay_items = [
             {
-                "id": sid + 50000, "external_id": sid, "external_source": "ltv",
-                "title": f"Replay filma {sid}. Drāma", "slug": f"filma-{sid}-drama",
-                "type": "full", "playback_type": "VIDEO", "show": {"id": 252},
-                "thumbnail": f"{replay.POSTER_ORIGIN}/storage/{sid}.jpg",
+                "id": sid, "mainCategory": {"id": 8279}, "type": "VOD", "contentKind": "VIDEO", "clip": False,
+                "title": f"Telpa filma {sid}. Drāma", "slug": f"filma-{sid}-drama",
+                "webUrl": f"https://telpa.lsm.lv/filmas,8279/filma-{sid}-drama,{sid}",
+                "originalTitle": f"Original {sid}", "year": 2024,
+                "images": {"3x4": [{"url": f"//r.dcs.redcdn.pl/storage/{sid}.jpg"}]},
             }
             for sid in ids
         ]
 
     def test_replay_paginates_and_enriches_without_seerr(self):
-        self.enable_replay(range(101, 126))
+        self.enable_replay(range(101, 152))
         self.service.scan_source(replay)
         movies = self.db.rows("SELECT * FROM listings ORDER BY id")
-        self.assertEqual(len(movies), 25)
+        self.assertEqual(len(movies), 51)
         self.assertTrue(all(m["source"] == "replay" and m["enriched"] for m in movies))
-        self.assertEqual(movies[0]["title"], "Replay filma 101")
+        self.assertEqual(movies[0]["title"], "Telpa filma 101")
         self.assertEqual(movies[0]["original_title"], "Original 101")
         self.assertEqual(movies[0]["year"], 2024)
         self.assertEqual(movies[0]["poster"], f"{replay.POSTER_ORIGIN}/storage/101.jpg")
-        self.assertEqual(len(self.source_calls), 27)
+        self.assertEqual(len(self.source_calls), 2)
         self.assertEqual(self.search_queries, [])
         self.assertEqual(self.posts, [])
         self.service.scan_source(replay)
-        self.assertEqual(len(self.source_calls), 29)  # Only catalogue pages are fetched again.
+        self.assertEqual(len(self.source_calls), 4)  # Only catalogue pages are fetched again.
         self.replay_items.pop()
         self.service.scan_source(replay)
-        self.assertEqual(self.db.movie(25)["present"], 0)
+        self.assertEqual(self.db.movie(51)["present"], 0)
 
     def test_all_three_sources_share_request_history_and_scan_cap(self):
         self.enable_apollo((101, 102))
@@ -728,7 +718,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_replay_later_page_failure_preserves_catalogue_and_other_sources_continue(self):
-        self.enable_replay(range(101, 126))
+        self.enable_replay(range(101, 152))
         self.service.scan_source(replay)
         before = [dict(m) for m in self.db.rows("SELECT * FROM listings WHERE source='replay'")]
         self.replay_items[0]["title"] = "Updated title 101. Drāma"
@@ -738,22 +728,23 @@ class IntegrationTest(unittest.TestCase):
         self.scan_all()
         self.assertEqual([dict(m) for m in self.db.rows("SELECT * FROM listings WHERE source='replay'")], before)
         self.assertTrue(self.db.rows("SELECT * FROM listings WHERE source='tv3' AND source_id='126'"))
-        self.assertIn("REplay.lv:", self.db.rows("SELECT * FROM events WHERE success=0")[-1]["message"])
+        self.assertIn("LSM Telpa:", self.db.rows("SELECT * FROM events WHERE success=0")[-1]["message"])
         self.replay_failed_page = None
         self.scan_all()
         self.assertEqual(self.db.movie(1)["title"], "Updated title 101")
 
-    def test_replay_metadata_failures_retry_without_blocking_other_films(self):
-        self.enable_replay((103, 104))
-        self.replay_failed_details = {103}
+    def test_telpa_reuses_source_settings_without_reusing_legacy_movie_ids(self):
+        self.enable_replay()
+        self.db.observe("replay", [("103", "Legacy", "https://replay.lsm.lv/legacy")], 1)
+        self.db.write("UPDATE listings SET ignored=1, tmdb_id=999, enriched=1 WHERE id=1")
+        self.connect("auto")
+        self.save_source_choices(replay_4k="on")
         self.service.scan_source(replay)
-        self.assertFalse(self.db.movie(1)["enriched"])
-        self.assertTrue(self.db.movie(2)["enriched"])
-        calls = len(self.source_calls)
-        self.replay_failed_details.clear()
-        self.service.scan_source(replay)
-        self.assertTrue(self.db.movie(1)["enriched"])
-        self.assertEqual(len(self.source_calls) - calls, 2)  # One catalogue and one retried detail.
+        self.assertEqual(self.db.movie(1)["present"], 0)
+        self.assertTrue(self.db.movie(1)["ignored"])
+        film = self.db.movie(2)
+        self.assertEqual((film["source_id"], film["tmdb_id"]), ("telpa:103", 103))
+        self.assertEqual([(post["mediaId"], post["is4k"]) for post in self.posts], [(103, True)])
 
     def test_replay_labels_links_posters_and_source_names(self):
         self.enable_apollo()
@@ -765,16 +756,16 @@ class IntegrationTest(unittest.TestCase):
             with self.subTest(headers=headers):
                 response = self.browser.get("/movies", headers=headers)
                 page = BeautifulSoup(response.data, "html.parser")
-                self.assertTrue(any("REplay.lv" in c.get_text() for c in page.select(".movie-card")))
+                self.assertTrue(any("LSM Telpa" in c.get_text() for c in page.select(".movie-card")))
                 response = self.browser.get(f'/movies/{listing["id"]}', headers=headers)
                 detail = BeautifulSoup(response.data, "html.parser")
-                self.assertEqual(detail.find("a", string="View on REplay.lv")["href"], listing["url"])
+                self.assertEqual(detail.find("a", string="View on LSM Telpa")["href"], listing["url"])
                 self.assertEqual(detail.select_one(".poster img")["src"], listing["poster"])
-                self.assertIn(replay.POSTER_ORIGIN, response.headers["Content-Security-Policy"])
+                self.assertIn("https://*.dcs.redcdn.pl", response.headers["Content-Security-Policy"])
                 overview = self.browser.get("/", headers=headers).get_data(as_text=True)
                 self.assertIn(replay.NAME, BeautifulSoup(overview, "html.parser").select_one(".hero p").get_text())
         for url in ("/", "/movies", "/settings?tab=requests"):
-            self.assertIn("TV3 Play, Apollo Kino, REplay.lv", self.browser.get(url).get_data(as_text=True))
+            self.assertIn("TV3 Play, Apollo Kino, LSM Telpa", self.browser.get(url).get_data(as_text=True))
 
     def test_apollo_catalogue_enriches_without_seerr_or_detail_requests(self):
         self.enable_apollo((102, 103))
