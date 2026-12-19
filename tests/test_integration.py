@@ -17,6 +17,8 @@ from tv2arr.storage import RIGA, Storage, now_stamp, retention_cutoff
 
 PASSWORD = "temporary-test-password"
 API_KEY = "temporary-test-key"
+GOTIFY_TOKEN = "temporary-gotify-token"
+GOTIFY_URL = "http://gotify:8080/push"
 
 
 class IntegrationTest(unittest.TestCase):
@@ -24,6 +26,8 @@ class IntegrationTest(unittest.TestCase):
         data = tempfile.TemporaryDirectory()
         self.addCleanup(data.cleanup)
         self.posts = []
+        self.notifications = []
+        self.gotify_status = 200
         self.movie_language = "en"
         self.movie_original_title = ""
         self.movie_poster_path = None
@@ -52,7 +56,20 @@ class IntegrationTest(unittest.TestCase):
         return Service(
             db, sources=(tv3,), seerr=lambda url, key: Seerr(url, key, httpx.MockTransport(self.fake_seerr)),
             source_transport=httpx.MockTransport(self.fake_tv3),
+            gotify_transport=httpx.MockTransport(self.fake_gotify),
         )
+
+    def fake_gotify(self, request):
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(str(request.url), GOTIFY_URL + "/message")
+        self.assertEqual(request.headers["X-Gotify-Key"], GOTIFY_TOKEN)
+        self.assertNotIn("X-Api-Key", request.headers)
+        self.notifications.append(json.loads(request.content))
+        if self.gotify_status == 0:
+            raise httpx.ReadTimeout(GOTIFY_TOKEN)
+        if self.gotify_status != 200:
+            return httpx.Response(self.gotify_status, text=GOTIFY_TOKEN)
+        return httpx.Response(200, json={"id": len(self.notifications)})
 
     def fake_tv3(self, request):
         self.source_calls.append(str(request.url))
@@ -171,6 +188,112 @@ class IntegrationTest(unittest.TestCase):
 
     def scan(self):
         self.service.scan_source(tv3)
+
+    def save_gotify(self, **fields):
+        return self.browser.post("/settings?tab=gotify", data={
+            "csrf": self.csrf("/settings?tab=gotify"), "gotify_url": GOTIFY_URL + "/",
+            "gotify_token": GOTIFY_TOKEN, "action": "test", **fields,
+        }, follow_redirects=True)
+
+    def test_gotify_connection_is_independent_and_protects_the_token(self):
+        self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": PASSWORD})
+        self.assertEqual(self.browser.post("/settings?tab=gotify").status_code, 403)
+        initial = self.db.settings()
+        page = self.save_gotify().get_data(as_text=True)
+        self.assertIn("Gotify test sent", page)
+        self.assertNotIn(GOTIFY_TOKEN, page)
+        self.assertIn("http://localhost/movies?view=review", self.notifications[0]["message"])
+        self.assertEqual(self.db.settings(), initial)
+        saved = self.db.config("gotify")
+        self.assertEqual(saved["url"], GOTIFY_URL)
+        self.assertIn("Gotify test sent", self.save_gotify(gotify_token="").get_data(as_text=True))
+        for fields in ({"gotify_url": "https://other", "gotify_token": ""},
+                       {"gotify_url": "http://user:pass@gotify"}, {"gotify_url": "http://gotify?token=x"},
+                       {"gotify_url": "http://gotify:65536"}, {"gotify_token": "bad\nheader"}):
+            self.assertIn("Settings were not saved", self.save_gotify(**fields).get_data(as_text=True))
+        self.assertEqual(len(self.notifications), 2)
+        for status in (0, 302, 401, 204):
+            self.gotify_status = status
+            page = self.save_gotify().get_data(as_text=True)
+            self.assertIn("Settings were not saved", page)
+            self.assertNotIn(GOTIFY_TOKEN, page)
+            self.assertEqual(self.db.config("gotify"), saved)
+        self.save_gotify(action="disconnect")
+        self.assertIsNone(self.db.config("gotify"))
+
+    def test_gotify_skips_backlog_and_notifies_once_across_retries_and_restart(self):
+        self.connect("preview")
+        self.search_available = False
+        self.scan()
+        self.save_gotify()
+        self.source_ids.extend([102, 103])
+        self.scan()
+        self.assertEqual(len(self.notifications), 3)
+        for index, sid in ((1, 102), (2, 103)):
+            alert = self.notifications[index]
+            self.assertIn(f"Original {sid} (2024)", alert["title"])
+            self.assertIn("TV3 Play", alert["message"])
+            self.assertIn("no TMDb candidates", alert["message"])
+            link = f"http://localhost/movies/{index + 1}"
+            self.assertIn(link, alert["message"])
+            self.assertEqual(alert["extras"]["client::notification"]["click"]["url"], link)
+        self.service = self.service_factory(Storage(self.db.path))
+        self.db.write("UPDATE listings SET match_checked_at=0")
+        self.scan()
+        self.assertEqual(len(self.notifications), 3)
+        self.save_gotify(action="disconnect")
+        self.source_ids.append(104)
+        self.scan()
+        self.save_gotify()
+        self.scan()
+        self.assertEqual(len(self.notifications), 4)  # Only the new connection test.
+
+    def test_gotify_only_alerts_after_lookup_confirms_review(self):
+        self.connect("auto")
+        self.save_gotify()
+        self.scan()
+        self.assertEqual(len(self.posts), 1)
+        self.source_ids.append(102)
+        self.movie_language = "fr"
+        self.scan()
+        self.source_ids.append(103)
+        self.movie_language = ""
+        self.rejected_title = "Original 103"
+        self.scan()
+        self.assertEqual(self.db.movie(3)["match_state"], "new")
+        self.assertEqual(len(self.notifications), 1)
+        self.rejected_title = ""
+        self.scan()
+        self.assertIn("original language", self.notifications[-1]["message"])
+        self.source_ids.append(104)
+        with patch("tv2arr.service.find_candidates", return_value=([{"id": 104}], None)):
+            self.scan()
+        self.assertIn("Choose a match", self.notifications[-1]["message"])
+        self.assertEqual(len(self.notifications), 3)
+
+    def test_gotify_failure_retries_only_pending_visible_reviews(self):
+        self.connect()
+        self.save_gotify()
+        self.search_available = False
+        self.source_ids.extend([102, 103, 104])
+        self.gotify_status = 503
+        self.scan()
+        event = self.db.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]
+        self.assertFalse(event["success"])
+        self.assertIn("Gotify returned HTTP 503", event["message"])
+        self.assertNotIn(GOTIFY_TOKEN, str(dict(event)))
+        self.assertEqual(event["new_count"], 4)
+        self.assertIsNone(self.db.movie(1)["gotify_sent_at"])
+        self.db.write("UPDATE listings SET ignored=1 WHERE id=2")
+        self.db.save_match(3, {"id": 103, "title": "Original 103", "originalLanguage": "en"})
+        self.source_ids.remove(104)
+        self.gotify_status = 200
+        self.notifications.clear()
+        self.scan()
+        self.scan()
+        self.assertEqual(len(self.notifications), 1)
+        self.assertIn("Original 101", self.notifications[0]["title"])
+        self.assertIsNotNone(self.db.movie(1)["gotify_sent_at"])
 
     def test_tv3_retries_unfinished_lookup_after_layout_change(self):
         self.connect()
@@ -654,12 +777,13 @@ class IntegrationTest(unittest.TestCase):
             ("connections", "Connections", {"url", "api_key", "user_id"}),
             ("requests", "Scans & Requests", {"interval", "mode", "limit"}),
             ("sources", "Sources", {"tv3_hd", "tv3_4k"}),
+            ("gotify", "Gotify", {"gotify_url", "gotify_token"}),
         ):
             with self.subTest(tab=tab):
                 page = BeautifulSoup(self.browser.get(f"/settings?tab={tab}").data, "html.parser")
                 navigation = page.select_one('.section-tabs')
                 self.assertEqual([link.get_text() for link in navigation.select("a")],
-                                 ["Connections", "Scans & Requests", "Sources"])
+                                 ["Connections", "Scans & Requests", "Sources", "Gotify"])
                 self.assertEqual(navigation.select_one('[aria-current="page"]').get_text(), label)
                 form = page.select_one("form.settings")
                 self.assertEqual(form["action"], f"/settings?tab={tab}")

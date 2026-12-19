@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="hero"><div><h1>Settings</h1><p>Connect Seerr and choose how tv2arr handles matched films.</p></div></div>
+<div class="hero"><div><h1>Settings</h1><p>Manage connections, scans, movie requests and review alerts.</p></div></div>
 <nav class="filters section-tabs" aria-label="Settings sections">
-  {% for value, label in [('connections','Connections'), ('requests','Scans & Requests'), ('sources','Sources')] %}
+  {% for value, label in [('connections','Connections'), ('requests','Scans & Requests'), ('sources','Sources'), ('gotify','Gotify')] %}
   <a href="{{ url_for('settings', tab=value) }}"{% if tab == value %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
@@ -24,6 +24,26 @@
     {% endfor %}
   </div>
   <button class="primary" type="submit">Save sources</button>
+</form>
+{% elif tab == 'gotify' %}
+<form class="panel settings" method="post" action="{{ url_for('settings', tab='gotify') }}" aria-labelledby="gotify-heading">
+  {{ token() }}
+  <h2 id="gotify-heading">Gotify review alerts</h2>
+  <p class="muted">{% if gotify_url %}Alerts are enabled.{% else %}Connect Gotify to enable alerts.{% endif %} Get one notification per new listing that needs manual review. Movies already in the queue are skipped.</p>
+  <div class="field">
+    <label for="gotify-url">Gotify server URL</label>
+    <input type="url" id="gotify-url" name="gotify_url" value="{{ gotify_url or '' }}" required aria-describedby="gotify-url-hint" maxlength="512" spellcheck="false" autocapitalize="none">
+    <span id="gotify-url-hint" class="muted">Use the server address the tv2arr container can reach, such as http://gotify:80.</span>
+  </div>
+  <div class="field">
+    <label for="gotify-token">Gotify application token</label>
+    <input type="password" id="gotify-token" name="gotify_token" maxlength="512" aria-describedby="gotify-token-hint" autocomplete="off"{% if not gotify_url %} required{% endif %}>
+    <span id="gotify-token-hint" class="muted">{% if gotify_url %}Leave blank to keep the saved token for this URL.{% else %}In Gotify, open Apps and create an application for tv2arr. Paste its token here.{% endif %}</span>
+  </div>
+  <div class="actions">
+    <button class="primary" type="submit" name="action" value="test">Send test and save</button>
+    {% if gotify_url %}<button type="submit" name="action" value="disconnect" formnovalidate>Disconnect Gotify</button>{% endif %}
+  </div>
 </form>
 {% elif tab == 'connections' %}
 <form class="panel settings" method="post" action="{{ url_for('settings', tab='connections') }}" aria-labelledby="connection-heading">

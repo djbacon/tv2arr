@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS listings (
     candidates TEXT NOT NULL DEFAULT '[]',
     match_state TEXT NOT NULL DEFAULT 'new',
     match_checked_at INTEGER,
+    gotify_sent_at INTEGER,
     tmdb_id INTEGER,
     matched_title TEXT,
     matched_original_title TEXT NOT NULL DEFAULT '',
@@ -106,6 +107,8 @@ class Storage:
                 db.execute("ALTER TABLE listings ADD COLUMN matched_poster TEXT")
             if "match_checked_at" not in columns:
                 db.execute("ALTER TABLE listings ADD COLUMN match_checked_at INTEGER")
+            if "gotify_sent_at" not in columns:
+                db.execute("ALTER TABLE listings ADD COLUMN gotify_sent_at INTEGER")
             if "ignored" not in columns:
                 db.execute("ALTER TABLE listings ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
             event_columns = {row["name"] for row in db.execute("PRAGMA table_info(events)")}

@@ -11,7 +11,7 @@ from flask import (
     Flask, abort, flash, redirect, render_template, request, session, url_for,
 )
 
-from . import __version__
+from . import __version__, gotify
 from .activity import activity_columns
 from .seerr import LANGUAGES, SeerrError, base_url, find_candidates
 from .service import Service
@@ -56,7 +56,7 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         raise RuntimeError("Set TV2ARR_LAN_IP and TV2ARR_LAN_CIDR to the server IP and its private IPv4 subnet.")
     app.config["TRUSTED_HOSTS"] = [str(lan_ip), "127.0.0.1", "localhost"]
 
-    # The database contains the Seerr credential and session signing material.
+    # The database contains integration credentials and session signing material.
     db = Storage(Path(app.config["DATA_DIR"]) / "tv2arr.sqlite3")
     signing_key = db.config("signing_key")
     if signing_key is None:
@@ -334,15 +334,46 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         tab = request.args.get("tab", "connections")
         if tab == "general":
             tab = "connections"
-        if tab not in {"connections", "requests", "sources"}:
+        if tab not in {"connections", "requests", "sources", "gotify"}:
             abort(404)
         if request.method == "POST":
+            if tab == "gotify":
+                return save_gotify()
             if tab == "sources":
                 return save_sources()
             return save_settings(tab)
         current = db.settings()
         return render_template("settings.html", title="Settings", settings=current, tab=tab,
+                               gotify_url=db.config("gotify", {}).get("url"),
                                source_requests=service.source_requests(current))
+
+    def save_gotify():
+        target = url_for("settings", tab="gotify")
+        if request.form.get("action") == "disconnect":
+            db.write("DELETE FROM config WHERE key='gotify'")
+            flash("Gotify disconnected and token removed.")
+            return redirect(target, code=303)
+
+        current = db.config("gotify", {})
+        try:
+            config = gotify.connection(
+                request.form.get("gotify_url", ""), request.form.get("gotify_token", ""), current,
+            )
+            config["movies_url"] = url_for("movies", _external=True)
+            with service.gotify_client() as client:
+                gotify.send(client, config, "tv2arr test", "New movies needing review will appear here.",
+                            url_for("movies", view="review", _external=True))
+        except (ValueError, gotify.GotifyError) as error:
+            flash(f"{error} Settings were not saved.", "error")
+            return redirect(target, code=303)
+
+        # Listing IDs are stable even when a movie leaves a source and returns.
+        config["after_id"] = (
+            current["after_id"] if current else db.rows("SELECT coalesce(max(id), 0) FROM listings")[0][0]
+        )
+        db.set_config("gotify", config)
+        flash("Gotify test sent. Review notifications are enabled.")
+        return redirect(target, code=303)
 
     def save_sources():
         with service.request_lock:

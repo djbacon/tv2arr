@@ -6,6 +6,7 @@ from threading import Event, Lock, Thread
 
 import httpx
 
+from . import gotify
 from .seerr import LANGUAGES, Seerr, SeerrError, existing_request, find_candidates, poster_url
 from .sources import apollo, forumcinemas, kinobize, kinogalerija, replay, tv3
 from .storage import RIGA, now_stamp
@@ -29,11 +30,12 @@ def source_error(error):
 
 
 class Service:
-    def __init__(self, db, sources=DEFAULT_SOURCES, seerr=Seerr, source_transport=None):
+    def __init__(self, db, sources=DEFAULT_SOURCES, seerr=Seerr, source_transport=None, gotify_transport=None):
         self.db = db
         self.sources = {source.SLUG: source for source in sources}
         self.seerr = seerr
         self.source_transport = source_transport
+        self.gotify_transport = gotify_transport
         self.scan_lock = Lock()
         self.request_lock = Lock()
         self.wake = Event()
@@ -60,6 +62,31 @@ class Service:
             timeout=10, trust_env=False, transport=self.source_transport,
             headers={"User-Agent": "tv2arr/0.1 (public movie catalogue)"},
         )
+
+    def gotify_client(self):
+        return httpx.Client(timeout=5, trust_env=False, transport=self.gotify_transport)
+
+    def notify_reviews(self, source):
+        config = self.db.config("gotify")
+        if not config:
+            return
+        pending = self.db.rows(
+            """SELECT id FROM listings WHERE source=? AND id>? AND gotify_sent_at IS NULL
+               AND present=1 AND ignored=0 AND match_state IN ('review','missing') ORDER BY id""",
+            (source.SLUG, config["after_id"]),
+        )
+        if not pending:
+            return
+        with self.gotify_client() as client:
+            for row in pending:
+                # The administrator can disconnect or ignore a movie during a long scan.
+                if self.db.config("gotify") != config:
+                    return
+                listing = self.db.movie(row["id"])
+                if listing["ignored"] or listing["match_state"] not in {"review", "missing"}:
+                    continue
+                gotify.send_review(client, config, source, listing)
+                self.db.write("UPDATE listings SET gotify_sent_at=? WHERE id=?", (now_stamp(), row["id"]))
 
     def scan_async(self):
         if not self.scan_lock.acquire(blocking=False):
@@ -141,8 +168,14 @@ class Service:
         if failures:
             label = "lookup error" if len(failures) == 1 else "lookup errors"
             notes.append(f"{len(failures)} {label}. Unfinished lookups will retry on a later scan.")
+        success = not failures
+        try:
+            self.notify_reviews(source)
+        except gotify.GotifyError as error:
+            notes.append(f"{error} Pending alerts will retry on the next scan.")
+            success = False
         self.db.event(
-            "Scan", " ".join(notes), not failures, source=source.SLUG, details="\n".join(failures) or None,
+            "Scan", " ".join(notes), success, source=source.SLUG, details="\n".join(failures) or None,
             listed_count=len(listings), new_count=new, requested_count=auto_count,
         )
         return auto_count

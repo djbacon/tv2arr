@@ -35,9 +35,19 @@ After you sign in, tv2arr remembers this browser across browser and server resta
 - Local history tracks one request per TMDB movie and quality across sources. HD and 4K requests count separately toward the per-scan cap and appear separately in History. tv2arr checks the selected quality in Seerr before submitting, even after the local record expires. Existing history is retained under the previously configured quality during upgrade. If a submission has an uncertain outcome, use **Check Seerr again** on the movie to reconcile it.
 - Nightly maintenance at 04:00 Europe/Riga deletes movie request history past its first anniversary and catches up when the container restarts. **History → Movie history** shows paginated requests in a compact table. **History → Nightly maintenance** shows the scan and maintenance log, including deletion counts, errors and the latest cleanup even when it falls outside the recent log entries.
 
+## Gotify review alerts
+
+1. In [Gotify](https://gotify.net/docs/pushmsg), open **Apps**, create an application for tv2arr and copy its application token.
+2. Open tv2arr at the LAN address you want to use on your phone. Go to **Settings → Gotify** and enter the Gotify server URL reachable from the container and the application token. Use the base URL without `/message`.
+3. Choose **Send test and save**. Check that the test arrives and its link opens the review queue. tv2arr saves the connection only when Gotify confirms the test.
+
+Scans send one alert per newly discovered source listing that needs a match, has no TMDb candidates or lacks a verified original language. Each alert links to the movie in tv2arr. This works in all request modes. Listings already known when you connect are skipped. Unfinished lookups wait for a result.
+
+Confirmed alerts stay sent across rescans and restarts. If delivery fails, the scan log shows an error. Pending alerts retry on the next successful source scan while the listing is present, visible and still needs review. **Disconnect Gotify** removes the saved token and stops alerts.
+
 ## Storage and updates
 
-The `./data` directory beside `compose.yaml` holds the SQLite database, bind-mounted at `/data` in the container. Compose runs the service as `${PUID:-1000}:${PGID:-1000}`; the directory and its contents must be owned by those IDs and writable by that user. It includes the Seerr API key, so protect directory backups. For a file-level backup, stop tv2arr before copying `./data` and start the service again afterward. The directory is excluded from Git and the Docker build context.
+The `./data` directory beside `compose.yaml` holds the SQLite database, bind-mounted at `/data` in the container. Compose runs the service as `${PUID:-1000}:${PGID:-1000}`; the directory and its contents must be owned by those IDs and writable by that user. It includes the Seerr API key and any saved Gotify token, so protect directory backups. For a file-level backup, stop tv2arr before copying `./data` and start the service again afterward. The directory is excluded from Git and the Docker build context.
 
 When changing the user/group for an existing installation, add the `user` setting to your server's `compose.yaml` and set `PUID`/`PGID` in its existing `.env`. Stop tv2arr, update ownership, and recreate its container. For the default IDs:
 
