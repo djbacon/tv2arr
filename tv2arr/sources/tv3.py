@@ -10,6 +10,7 @@ NAME = "TV3 Play"
 SLUG = "tv3"
 URL = "https://play.tv3.lv/filmas/"
 PRODUCT_META = "cXenseParse:zfv-playProduct"
+YEAR = re.compile(r"[12]\d{3}")
 
 
 def movie_link(href):
@@ -42,6 +43,34 @@ def parse_listing(html):
     return list(movies.values())
 
 
+def video_details(page, source_id):
+    posts = page.select(".tv3-tvplay-video-single-post[data-video-id]")
+    if len(posts) != 1 or posts[0]["data-video-id"] != source_id:
+        raise ValueError("TV3 movie metadata could not be verified.")
+
+    def og(name):
+        tag = page.find("meta", property="og:" + name)
+        return tag.get("content", "").strip() if tag else ""
+
+    url = og("url")
+    link = movie_link(url) if url else None
+    if og("type") not in {"", "video.movie"} or (url and (not link or link[0] != source_id)):
+        raise ValueError("TV3 movie metadata could not be verified.")
+
+    # TV3 marks ratings and availability badges as special. The release
+    # date in the page head is the broadcast date, not the production year.
+    labels = [
+        tag.get_text(" ", strip=True) for tag in posts[0].select(
+            ".tv3-video-post-labels .tv3-video-post-label:not(.tvplay-video-label__special)"
+        )
+    ]
+    years = [text for text in labels if YEAR.fullmatch(text)]
+    titles = [text for text in labels if text and not YEAR.fullmatch(text)]
+    if not years and not titles:
+        raise ValueError("TV3 movie details could not be found.")
+    return titles[0] if len(titles) == 1 else "", years[0] if len(years) == 1 else "", og("image")
+
+
 def parse_details(html, source_id):
     page = BeautifulSoup(html, "html.parser")
 
@@ -50,21 +79,22 @@ def parse_details(html, source_id):
         return tag.get("content", "").strip() if tag else ""
 
     product_id = meta("Id")
-    if product_id != source_id:
-        raise ValueError("TV3 movie metadata could not be verified.")
+    if product_id:
+        if product_id != source_id:
+            raise ValueError("TV3 movie metadata could not be verified.")
+        try:
+            label = json.loads(meta("LabeloriginalTitle") or "{}")
+            original = label.get("text") if isinstance(label, dict) else None
+        except ValueError:
+            original = None
+        year, poster = meta("Year"), meta("Image3x4")
+    else:
+        original, year, poster = video_details(page, source_id)
 
-    try:
-        label = json.loads(meta("LabeloriginalTitle") or "{}")
-        original = label.get("text") if isinstance(label, dict) else None
-    except ValueError:
-        original = None
-
-    year = meta("Year")
-    poster = meta("Image3x4")
     parts = urlsplit(poster)
     return (
         original.strip() if isinstance(original, str) else "",
-        int(year) if re.fullmatch(r"[12]\d{3}", year) else None,
+        int(year) if YEAR.fullmatch(year) else None,
         poster if parts.scheme == "https" and parts.netloc == "tv3cdn.lv" else "",
     )
 

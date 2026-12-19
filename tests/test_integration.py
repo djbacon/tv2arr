@@ -81,6 +81,17 @@ class IntegrationTest(unittest.TestCase):
         sid = re.search(r"(\d+)/$", request.url.path)[1]
         if request.url.path == "/filmas/filma-101/":
             return httpx.Response(301, headers={"Location": "/filmas/original-101/"})
+        if request.url.path == "/filmas/original-101/":
+            return httpx.Response(200, text="""
+                <meta property="og:url" content="https://play.tv3.lv/filmas/original-101/">
+                <meta property="og:image" content="https://tv3cdn.lv/frame-101.jpg">
+                <div class="tv3-tvplay-video-single-post" data-video-id="101">
+                    <div class="tv3-video-post-labels">
+                        <span class="tv3-video-post-label">2024</span>
+                        <span class="tv3-video-post-label">Original 101</span>
+                    </div>
+                </div>
+            """)
         return httpx.Response(200, text=f"""
             <meta name="{tv3.PRODUCT_META}Id" content="{sid}">
             <meta name="{tv3.PRODUCT_META}Year" content="2024">
@@ -160,6 +171,18 @@ class IntegrationTest(unittest.TestCase):
 
     def scan(self):
         self.service.scan_source(tv3)
+
+    def test_tv3_retries_unfinished_lookup_after_layout_change(self):
+        self.connect()
+        with patch.object(tv3, "parse_details", side_effect=ValueError("Unverified metadata")):
+            self.scan()
+        self.assertFalse(self.db.movie(1)["enriched"])
+        self.scan()
+        movie = self.db.movie(1)
+        self.assertEqual((movie["original_title"], movie["year"], movie["tmdb_id"]), ("Original 101", 2024, 101))
+        event = self.db.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]
+        self.assertEqual((event["success"], event["listed_count"], event["new_count"]), (1, 1, 0))
+        self.assertEqual(self.posts, [])
 
     def test_scan_events_store_source_and_actual_new_request_counts(self):
         self.connect()
