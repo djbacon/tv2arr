@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-19T07:37:01.042Z",
+        "reason": "Design review: Inter matches the supplied dashboard reference and DESIGN.md specifies both local Latin and extended Latin subsets for Latvian titles."
+      }
+    ]
+  }
+}
