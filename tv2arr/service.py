@@ -7,13 +7,14 @@ from threading import Event, Lock, Thread
 import httpx
 
 from .seerr import LANGUAGES, Seerr, SeerrError, existing_request, find_candidates, poster_url
-from .sources import apollo, forumcinemas, kinobize, replay, tv3
+from .sources import apollo, forumcinemas, kinobize, kinogalerija, replay, tv3
 from .storage import RIGA, now_stamp
 from .titles import movie_title
 
 log = logging.getLogger(__name__)
 MATCHING_REVISION = 3
 MISSING_RETRY_SECONDS = 24 * 3600
+DEFAULT_SOURCES = (tv3, apollo, replay, kinobize, forumcinemas, kinogalerija)
 
 
 def source_error(error):
@@ -28,7 +29,7 @@ def source_error(error):
 
 
 class Service:
-    def __init__(self, db, sources=(tv3, apollo, replay, kinobize, forumcinemas), seerr=Seerr, source_transport=None):
+    def __init__(self, db, sources=DEFAULT_SOURCES, seerr=Seerr, source_transport=None):
         self.db = db
         self.sources = {source.SLUG: source for source in sources}
         self.seerr = seerr
