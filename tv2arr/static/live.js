@@ -44,7 +44,7 @@ async function refresh() {
         if (startingScan) continue;
         const nextState = next.getAttribute("aria-disabled");
         if (current.getAttribute("aria-disabled") === "true" && nextState === "false") {
-          scanStatus.textContent = "TV3 scan finished.";
+          scanStatus.textContent = "Catalogue scan finished.";
         }
         current.setAttribute("aria-disabled", nextState);
       } else if (current.matches(":focus-within") || current.querySelector(":active")) {
@@ -80,7 +80,7 @@ scanForm?.addEventListener("submit", async event => {
     });
     if (!response.ok) throw new Error("Scan start failed");
     const {started} = await response.json();
-    scanStatus.textContent = started ? "TV3 scan started." : "A scan is already running.";
+    scanStatus.textContent = started ? "Catalogue scan started." : "A scan is already running.";
   } catch {
     scanButton.setAttribute("aria-disabled", "false");
     scanStatus.textContent = "Could not confirm the scan. If it doesn't start, try again.";

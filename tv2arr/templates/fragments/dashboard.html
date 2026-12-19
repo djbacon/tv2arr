@@ -13,8 +13,11 @@
   <a class="metric" href="{{ url }}">{{ icon(symbol) }}<strong>{{ value }}</strong><span>{{ label }}</span></a>
   {% endfor %}
 </div>
-<section class="panel" data-refresh="activity">
-  <h2 id="recent-activity">Recent activity</h2>
+<section class="recent" data-refresh="activity">
+  <div class="section-heading">
+    <h2 id="recent-activity">Recent activity</h2>
+    <a href="{{ url_for('history', tab='maintenance') }}">View history {{ icon('arrow-right') }}</a>
+  </div>
   {% if events %}
   {{ activity_table(events, 'recent-activity') }}
   {% else %}<p class="muted">Run your first scan to discover movies.</p>{% endif %}

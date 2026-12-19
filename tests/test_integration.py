@@ -236,6 +236,19 @@ class IntegrationTest(unittest.TestCase):
                 self.assertEqual(maintenance["log"], "Removed 12 expired entries.")
                 self.assertIsNone(maintenance["listed"])
 
+    def test_dashboard_links_to_scan_history_even_after_live_refresh(self):
+        self.connect()
+        self.scan()
+        for headers in ({}, {"X-TV2ARR-Refresh": "1"}):
+            page = BeautifulSoup(self.browser.get("/", headers=headers).data, "html.parser")
+            activity = page.select_one('[data-refresh="activity"]')
+            self.assertEqual(activity.select_one(".section-heading a")["href"], "/history?tab=maintenance")
+            self.assertEqual(len(page.select("a.metric")), 4)
+            self.assertEqual(activity.select_one(".activity-source").get_text(), "TV3 Play")
+            self.assertEqual(activity.select_one(".activity-result").get_text(), "Success")
+            self.assertEqual(activity.select_one(".activity-result .icon")["aria-hidden"], "true")
+            self.assertIsNotNone(activity.select_one("[data-has-source] .activity-open[data-log-url]"))
+
     def test_activity_details_require_login_and_return_the_entire_log_as_data(self):
         details = "First failure\n" + "<script>unsafe()</script>" * 100 + "\nLast failure"
         self.db.event("Scan", "Lookup failed.", False, source="tv3", details=details,
