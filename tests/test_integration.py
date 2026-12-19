@@ -1413,6 +1413,23 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         return response
 
+    def test_brand_assets_load_before_sign_in_and_on_dashboard(self):
+        login = BeautifulSoup(self.browser.get("/login").data, "html.parser")
+        logo = login.select_one(".brand img")["src"]
+        favicon = login.select_one('link[rel="icon"]')["href"]
+        with self.browser.get(logo) as image:
+            self.assertEqual(image.mimetype, "image/png")
+        with self.browser.get(favicon) as icon, self.browser.get("/favicon.ico") as fallback:
+            self.assertTrue(icon.data.startswith(b"\x00\x00\x01\x00"))
+            self.assertEqual(fallback.data, icon.data)
+        outside = self.browser.get("/favicon.ico", environ_overrides={"REMOTE_ADDR": "192.168.3.8"})
+        self.assertEqual(outside.status_code, 403)
+
+        self.sign_in_on_lan()
+        dashboard = BeautifulSoup(self.browser.get("/").data, "html.parser")
+        self.assertEqual(dashboard.select_one(".brand img")["src"], logo)
+        self.assertEqual(dashboard.select_one('link[rel="icon"]')["href"], favicon)
+
     def test_login_persists_across_restarts_only_for_the_same_browser_and_peer(self):
         response = self.sign_in_on_lan()
         cookie_name = self.app.config["SESSION_COOKIE_NAME"]

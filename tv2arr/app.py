@@ -80,7 +80,7 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         if not client.is_loopback and client not in network:
             session.clear()
             abort(403)
-        if request.endpoint in {"static", "health", "app_version"}:
+        if request.endpoint in {"static", "favicon", "health", "app_version"}:
             return None
         if request.method == "POST":
             provided = request.form.get("csrf", "").encode()
@@ -124,6 +124,10 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
     def render_live(name, **context):
         template = f"fragments/{name}.html" if live_request() else f"{name}.html"
         return render_template(template, **context)
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return app.send_static_file("brand/favicon.ico")
 
     @app.get("/health")
     def health():

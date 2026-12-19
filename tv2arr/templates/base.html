@@ -5,6 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }} · tv2arr</title>
+  <link rel="icon" sizes="16x16 32x32 48x48" href="{{ url_for('static', filename='brand/favicon.ico') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='brand/logo.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
   <script type="module" src="{{ url_for('static', filename='version.js') }}"></script>
   {% if request.endpoint in ['dashboard', 'movies', 'movie'] %}
@@ -15,7 +17,10 @@
 <a class="skip" href="#content">Skip to content</a>
 <header class="top">
   <div class="shell top-inner">
-    <a class="brand" href="{{ url_for('dashboard') }}">{{ icon('film') }} tv2arr <small class="brand-version" data-version-url="{{ url_for('app_version') }}">{{ version }}</small></a>
+    <a class="brand" href="{{ url_for('dashboard') }}">
+      <img class="brand-mark" src="{{ url_for('static', filename='brand/logo.png') }}" width="32" height="32" alt="">
+      tv2arr <small class="brand-version" data-version-url="{{ url_for('app_version') }}">{{ version }}</small>
+    </a>
     {% if session.authenticated %}
     <nav aria-label="Main navigation">
       {% set active = 'review' if request.endpoint == 'movies' and view == 'review' else 'movies' if request.endpoint == 'movie' else request.endpoint %}

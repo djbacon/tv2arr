@@ -93,7 +93,7 @@ h2 { font-size: clamp(1.5rem, 2vw, 2.125rem); font-weight: 750; line-height: 1.2
   color: var(--text); text-decoration: none;
 }
 .brand:has(+ nav) { padding-inline-end: 1.42em; border-inline-end: 1px solid var(--divider); }
-.brand .icon { color: var(--accent); font-size: .95em; }
+.brand-mark { flex: none; width: 1.1em; height: 1.1em; }
 .brand-version { color: var(--muted); font-size: .6em; font-weight: 450; letter-spacing: 0; margin: .25em 0 0 .3em; }
 nav { display: flex; align-items: center; flex-wrap: wrap; }
 .top nav { align-self: stretch; gap: clamp(1.25rem, 3vw, 3.25rem); }
