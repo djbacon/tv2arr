@@ -13,6 +13,7 @@
 .i-refresh::before { content: "\f021"; }
 .i-globe::before { content: "\f0ac"; }
 .i-circle-check::before { content: "\f058"; }
+.i-file-lines::before { content: "\f15c"; }
 
 :root {
   color-scheme: dark;
@@ -86,6 +87,31 @@ h2 { font-size: 1.15rem; line-height: 1.35; }
 .activity-issue { color: var(--error); }
 .scan-table { min-inline-size: 54rem; }
 .scan-table .activity-count { text-align: end; font-variant-numeric: tabular-nums; }
+.scan-table tbody tr { cursor: pointer; }
+.scan-table tbody tr:is(:hover, :focus-within) { background: var(--raised); }
+.scan-table .activity-open {
+  min-block-size: 1.5rem; padding: 0; border: 0; background: transparent;
+  color: inherit; font-weight: inherit; border-radius: .15rem;
+}
+.activity-open .icon { color: var(--muted); }
+.scan-table tr:is(:hover, :focus-within) .activity-open .icon { color: var(--accent); }
+.scan-table tr:is(:hover, :focus-within) time { text-decoration: underline; text-underline-offset: .2em; }
+.activity-dialog {
+  inline-size: min(42rem, 100% - 2rem); max-block-size: 90dvh; color: var(--text);
+  overscroll-behavior: contain;
+}
+.activity-dialog::backdrop { background: #07090bc9; overflow: hidden; overscroll-behavior: contain; }
+.activity-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.activity-dialog h1 { font-size: 1.45rem; letter-spacing: -.025em; margin: 0; }
+.activity-dialog [data-activity-meta] { font-size: .9rem; }
+.activity-totals:not([hidden]) { display: flex; gap: 1rem 2rem; flex-wrap: wrap; margin-block: 1rem; }
+.activity-totals dt { color: var(--muted); font-size: .85rem; }
+.activity-totals dd { margin: 0; font-size: 1.15rem; font-weight: 650; }
+.activity-dialog pre {
+  margin: 1rem 0 0; padding: 1rem; border: 1px solid var(--border); border-radius: .5rem;
+  max-block-size: 48dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg); font: .9rem/1.6 ui-monospace, monospace;
+}
 .history-table { min-inline-size: 52rem; }
 .history-table td.history-title { width: 100%; min-inline-size: 12rem; white-space: normal; overflow-wrap: anywhere; }
 .history-table td:last-child { width: auto; white-space: nowrap; }

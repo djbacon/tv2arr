@@ -9,11 +9,14 @@
     <tbody>
       {% for row in events %}
       {% set event = row|activity_columns %}
-      <tr>
-        <td><time>{{ event.at|localtime }}</time></td>
+      {% set source = sources[event.source].NAME if event.source in sources else event.source %}
+      <tr data-activity-row>
+        <td><button type="button" class="activity-open" aria-haspopup="dialog" aria-controls="activity-dialog"
+          aria-label="View log for {{ source or '' }} {{ event.kind }} at {{ event.at|localtime }}"
+          data-log-url="{{ url_for('activity_detail', event_id=event.id) }}">{{ icon('file-lines') }}<time>{{ event.at|localtime }}</time></button></td>
         <td>{{ event.kind }}</td>
         <td class="activity-{{ 'success' if event.success else 'issue' }}">{{ 'Success' if event.success else 'Issue' }}</td>
-        <td>{{ sources[event.source].NAME if event.source in sources else event.source or '-' }}</td>
+        <td>{{ source or '-' }}</td>
         <td class="activity-count">{{ event.listed_count if event.listed_count is not none else '-' }}</td>
         <td class="activity-count">{{ event.new_count if event.new_count is not none else '-' }}</td>
         <td class="activity-count">{{ event.requested_count if event.requested_count is not none else '-' }}</td>

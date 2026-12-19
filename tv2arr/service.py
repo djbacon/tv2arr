@@ -1,5 +1,6 @@
 import json
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from threading import Event, Lock, Thread
 
@@ -13,6 +14,17 @@ from .titles import movie_title
 log = logging.getLogger(__name__)
 MATCHING_REVISION = 2
 MISSING_RETRY_SECONDS = 24 * 3600
+
+
+def source_error(error):
+    # HTTPX exception strings can include URLs with sensitive query parameters.
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code} {error.response.reason_phrase}"
+    if isinstance(error, httpx.TimeoutException):
+        return f"Request timed out ({type(error).__name__})."
+    if isinstance(error, httpx.HTTPError):
+        return f"Request failed ({type(error).__name__})."
+    return str(error) or type(error).__name__
 
 
 class Service:
@@ -74,17 +86,18 @@ class Service:
                     remaining -= self.scan_source(source, settings | {"limit": remaining})
                 except (httpx.HTTPError, ValueError) as error:
                     message = str(error) if isinstance(error, ValueError) else "Could not load the listing."
-                    self.db.event("Scan", f"{source.NAME}: {message}", False, source=source.SLUG)
-        except Exception:
+                    self.db.event("Scan", f"{source.NAME}: {message}", False, source=source.SLUG,
+                                  details=source_error(error) if isinstance(error, httpx.HTTPError) else None)
+        except Exception as error:
             log.exception("Catalogue scan stopped unexpectedly")
-            self.db.event("Scan", "Catalogue scan stopped unexpectedly.", False)
+            self.db.event("Scan", "Catalogue scan stopped unexpectedly.", False, details=type(error).__name__)
         finally:
             self.scan_lock.release()
 
     def scan_source(self, source, settings=None):
         settings = self.db.settings() if settings is None else settings
         configured = settings["url"] and settings["api_key"]
-        failures = 0
+        failures = []
         with self.source_client() as web:
             catalogue = source.listing(web)
             listings = catalogue.listings
@@ -97,31 +110,26 @@ class Service:
                         OR (tmdb_id IS NOT NULL AND matched_poster IS NULL)) ORDER BY id""",
                 (source.SLUG, now_stamp() - MISSING_RETRY_SECONDS),
             )
-            if configured:
-                with self.api(settings) as api:
-                    for listing in queue:
-                        try:
-                            if listing["tmdb_id"]:
-                                if not listing["enriched"]:
-                                    listing = self.enrich(listing, source, web, catalogue)
-                                self.refresh_poster(listing, api)
-                            else:
-                                self.match(listing, source, web, api, catalogue)
-                        except SeerrError as error:
-                            failures += 1
-                            self.db.event("Scan", f"{source.NAME} lookup for {movie_title(listing)}: {error}", False,
-                                          source=source.SLUG)
-                            if error.status not in {400, 404, 422}:
-                                break
-                        except (httpx.HTTPError, ValueError):
-                            failures += 1
-            else:
+            with self.api(settings) if configured else nullcontext() as api:
                 for listing in queue:
-                    if not listing["enriched"]:
-                        try:
-                            self.enrich(listing, source, web, catalogue)
-                        except (httpx.HTTPError, ValueError):
-                            failures += 1
+                    try:
+                        if api is None:
+                            if not listing["enriched"]:
+                                self.enrich(listing, source, web, catalogue)
+                        elif listing["tmdb_id"]:
+                            if not listing["enriched"]:
+                                listing = self.enrich(listing, source, web, catalogue)
+                            self.refresh_poster(listing, api)
+                        else:
+                            self.match(listing, source, web, api, catalogue)
+                    except SeerrError as error:
+                        message = f"{source.NAME} lookup for {movie_title(listing)}: {error}"
+                        failures.append(message)
+                        self.db.event("Scan", message, False, source=source.SLUG)
+                        if error.status not in {400, 404, 422}:
+                            break
+                    except (httpx.HTTPError, ValueError) as error:
+                        failures.append(f"{movie_title(listing)} (ID {listing['source_id']}): {source_error(error)}")
 
         auto_count = self.auto_request(source.SLUG, settings)
         notes = []
@@ -130,9 +138,10 @@ class Service:
         if not configured:
             notes.append("Connect Seerr in Settings to look up movies.")
         if failures:
-            notes.append(f"{failures} lookup errors. Unfinished lookups will retry on a later scan.")
+            label = "lookup error" if len(failures) == 1 else "lookup errors"
+            notes.append(f"{len(failures)} {label}. Unfinished lookups will retry on a later scan.")
         self.db.event(
-            "Scan", " ".join(notes), not failures, source=source.SLUG,
+            "Scan", " ".join(notes), not failures, source=source.SLUG, details="\n".join(failures) or None,
             listed_count=len(listings), new_count=new, requested_count=auto_count,
         )
         return auto_count
@@ -193,7 +202,8 @@ class Service:
                     outcome = self.request(listing["id"], automatic=True, is4k=is4k)
                     count += outcome == "Request sent to Seerr"
                 except SeerrError as error:
-                    self.db.event("Scan", f"Automatic request: {error}", False, source=source)
+                    self.db.event("Scan", f"Automatic request: {error}", False, source=source,
+                                  details=f"{movie_title(listing)} ({'4K' if is4k else 'HD'})")
                     return count
         return count
 
@@ -293,10 +303,11 @@ class Service:
         while True:
             try:
                 self.schedule_tick(now_stamp())
-            except Exception:
+            except Exception as error:
                 log.exception("Scheduled maintenance could not finish")
                 try:
-                    self.db.event("Maintenance", "Scheduled maintenance could not finish.", False)
+                    self.db.event("Maintenance", "Scheduled maintenance could not finish.", False,
+                                  details=type(error).__name__)
                 except Exception:
                     log.exception("Could not save maintenance error")
                 self.wake.wait(300)

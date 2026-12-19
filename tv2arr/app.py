@@ -174,6 +174,24 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
             settings=db.settings(), scanning=service.scan_lock.locked(),
         )
 
+    @app.get("/activity/<int:event_id>")
+    def activity_detail(event_id):
+        rows = db.rows("SELECT * FROM events WHERE id=?", (event_id,))
+        if not rows:
+            abort(404)
+        row = rows[0]
+        event = activity_columns(row)
+        source = service.sources.get(event["source"])
+        # Preserve the original message even when the table splits a legacy
+        # summary into separate count columns.
+        return {
+            "kind": event["kind"], "success": bool(event["success"]),
+            "time": datetime.fromtimestamp(event["at"], RIGA).strftime("%d %b %Y, %H:%M:%S"),
+            "source": source.NAME if source else event["source"],
+            "listed": event["listed_count"], "new": event["new_count"], "requested": event["requested_count"],
+            "log": "\n\n".join(part for part in (row["message"], row["details"]) if part),
+        }
+
     @app.post("/scan")
     def scan():
         started = service.scan_async()

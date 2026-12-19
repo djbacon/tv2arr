@@ -226,6 +226,55 @@ class IntegrationTest(unittest.TestCase):
                 self.assertEqual(rows[1][7], "1 lookup errors. <retry later>")
                 self.assertEqual(rows[2][3:], ["REplay.lv", "65", "0", "1", "-"])
                 self.assertIsNone(page.find("retry"))
+                buttons = page.select(".scan-table [data-activity-row] button[aria-haspopup=dialog]")
+                self.assertEqual(len(buttons), 3)
+                self.assertEqual(len(page.select("dialog#activity-dialog")), 0 if headers else 1)
+                log = self.browser.get(buttons[2]["data-log-url"]).get_json()
+                self.assertEqual(log["log"], "REplay.lv: 65 listed, 0 new. 1 requests sent.")
+                self.assertEqual((log["listed"], log["new"], log["requested"]), (65, 0, 1))
+                maintenance = self.browser.get(buttons[0]["data-log-url"]).get_json()
+                self.assertEqual(maintenance["log"], "Removed 12 expired entries.")
+                self.assertIsNone(maintenance["listed"])
+
+    def test_activity_details_require_login_and_return_the_entire_log_as_data(self):
+        details = "First failure\n" + "<script>unsafe()</script>" * 100 + "\nLast failure"
+        self.db.event("Scan", "Lookup failed.", False, source="tv3", details=details,
+                      listed_count=24, new_count=1, requested_count=0)
+        self.assertEqual(self.browser.get("/activity/1").location, "/login")
+        self.connect()
+        self.assertEqual(self.browser.get("/activity/999").status_code, 404)
+        self.assertNotIn("First failure", self.browser.get("/").get_data(as_text=True))
+        response = self.browser.get("/activity/1")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        entry = response.get_json()
+        self.assertEqual(entry["source"], "TV3 Play")
+        self.assertFalse(entry["success"])
+        self.assertEqual(entry["log"], "Lookup failed.\n\n" + details)
+        self.assertIsNone(BeautifulSoup(self.browser.get("/history").data, "html.parser").select_one("#activity-dialog"))
+
+    def test_activity_details_include_every_failed_lookup_with_or_without_seerr(self):
+        self.sign_in_on_lan()
+        self.source_ids = [101, 102, 103]
+        for configured in (False, True):
+            with self.subTest(configured=configured):
+                if configured:
+                    self.db.set_config("settings", self.db.settings() | {"url": "http://seerr", "api_key": API_KEY})
+                failures = [
+                    ValueError("Movie metadata could not be verified."),
+                    httpx.ReadTimeout("private connection details"),
+                    httpx.HTTPStatusError("private URL", request=httpx.Request("GET", "https://example.org"),
+                                          response=httpx.Response(503)),
+                ]
+                with patch.object(tv3, "details", side_effect=failures):
+                    self.scan()
+                row = self.db.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]
+                self.assertIn("3 lookup errors", row["message"])
+                entry = self.browser.get(f"/activity/{row['id']}").get_json()
+                self.assertIn("Filma 101 (ID 101): Movie metadata could not be verified.", entry["log"])
+                self.assertIn("Filma 102 (ID 102): Request timed out", entry["log"])
+                self.assertIn("Filma 103 (ID 103): HTTP 503", entry["log"])
+                self.assertNotIn("private", entry["log"])
+                self.assertNotIn(API_KEY, entry["log"])
 
     def test_event_schema_upgrade_keeps_saved_logs_and_request_history(self):
         self.connect()
@@ -234,15 +283,16 @@ class IntegrationTest(unittest.TestCase):
         self.db.event("Scan", "REplay.lv: 65 listed, 0 new. 1 requests sent.")
         before = [tuple(row) for row in self.db.rows("SELECT id,kind,at,message,success FROM events")]
         with self.db.connect() as db:
-            for column in ("source", "listed_count", "new_count", "requested_count"):
+            for column in ("source", "listed_count", "new_count", "requested_count", "details"):
                 db.execute(f"ALTER TABLE events DROP COLUMN {column}")
         migrated = Storage(self.db.path)
         self.assertEqual([tuple(row) for row in migrated.rows("SELECT id,kind,at,message,success FROM events")], before)
         self.assertEqual(len(migrated.rows("SELECT * FROM history")), 1)
         self.assertTrue(all(row["listed_count"] is None for row in migrated.rows("SELECT * FROM events")))
         self.assertIn("REplay.lv", self.browser.get("/").get_data(as_text=True))
-        migrated.event("Scan", "", source="tv3", listed_count=1, new_count=0, requested_count=0)
-        self.assertEqual(migrated.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]["requested_count"], 0)
+        migrated.event("Scan", "", source="tv3", listed_count=1, new_count=0, requested_count=0, details="New log")
+        latest = migrated.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]
+        self.assertEqual((latest["requested_count"], latest["details"]), (0, "New log"))
 
     def ignore(self, listing_id=1, ignored=True):
         return self.browser.post(f"/movies/{listing_id}/ignore", data={
@@ -1491,6 +1541,9 @@ class IntegrationTest(unittest.TestCase):
         self.assertIn("lookup for Filma 101", errors)
         self.assertIn("HTTP 400 for GET /api/v1/search. Invalid search query.", errors)
         self.assertNotIn(API_KEY, errors)
+        summary = self.db.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]
+        self.assertIn("HTTP 400", summary["details"])
+        self.assertNotIn(API_KEY, summary["details"])
 
     def test_search_retries_without_an_explicitly_rejected_language(self):
         self.reject_latvian_locale = True

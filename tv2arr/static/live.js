@@ -37,6 +37,8 @@ async function refresh() {
     for (const next of fragment.content.querySelectorAll("[data-refresh]")) {
       const current = regions.get(next.dataset.refresh);
       if (!current) continue;
+      // Keep the dialog's invoking button in place until focus returns.
+      if (next.dataset.refresh === "activity" && document.querySelector("#activity-dialog[open]")) continue;
 
       if (current === scanButton) {
         if (startingScan) continue;

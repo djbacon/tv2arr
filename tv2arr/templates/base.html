@@ -34,5 +34,21 @@
   {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
   {% block content %}{% endblock %}
 </main>
+{% if request.endpoint == 'dashboard' or (request.endpoint == 'history' and tab == 'maintenance') %}
+<dialog id="activity-dialog" class="panel activity-dialog" aria-labelledby="activity-title" closedby="any">
+  <header>
+    <h1 id="activity-title">Activity details</h1>
+    <form method="dialog"><button class="quiet" autofocus>Close</button></form>
+  </header>
+  <p class="muted" data-activity-meta></p>
+  <dl class="activity-totals" hidden>
+    <div><dt>Listed</dt><dd data-count="listed"></dd></div>
+    <div><dt>New</dt><dd data-count="new"></dd></div>
+    <div><dt>Requested</dt><dd data-count="requested"></dd></div>
+  </dl>
+  <pre tabindex="0" aria-label="Log" aria-live="polite"></pre>
+</dialog>
+<script type="module" src="{{ url_for('static', filename='activity.js') }}"></script>
+{% endif %}
 </body>
 </html>
