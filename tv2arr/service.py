@@ -7,7 +7,7 @@ from threading import Event, Lock, Thread
 import httpx
 
 from .seerr import LANGUAGES, Seerr, SeerrError, existing_request, find_candidates, poster_url
-from .sources import apollo, replay, tv3
+from .sources import apollo, kinobize, replay, tv3
 from .storage import RIGA, now_stamp
 from .titles import movie_title
 
@@ -28,7 +28,7 @@ def source_error(error):
 
 
 class Service:
-    def __init__(self, db, sources=(tv3, apollo, replay), seerr=Seerr, source_transport=None):
+    def __init__(self, db, sources=(tv3, apollo, replay, kinobize), seerr=Seerr, source_transport=None):
         self.db = db
         self.sources = {source.SLUG: source for source in sources}
         self.seerr = seerr

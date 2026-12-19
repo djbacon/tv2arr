@@ -16,6 +16,7 @@ from .activity import activity_columns
 from .seerr import LANGUAGES, SeerrError, base_url, find_candidates
 from .service import Service
 from .sources.apollo import POSTER_ORIGIN
+from .sources.kinobize import ORIGIN as KINOBIZE_ORIGIN
 from .sources.replay import POSTER_CSP
 from .storage import RIGA, Storage, now_stamp
 from .titles import movie_title, title_language
@@ -95,7 +96,7 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
     def response_headers(response):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' https://tv3cdn.lv https://image.tmdb.org "
-            f"{POSTER_ORIGIN} {POSTER_CSP}; "
+            f"{POSTER_ORIGIN} {POSTER_CSP} {KINOBIZE_ORIGIN}; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
         )
         response.headers["Referrer-Policy"] = "no-referrer"

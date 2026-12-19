@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 from tv2arr.app import create_app
 from tv2arr.seerr import Seerr, SeerrError
 from tv2arr.service import MISSING_RETRY_SECONDS, Service
-from tv2arr.sources import apollo, replay, tv3
+from tv2arr.sources import apollo, kinobize, replay, tv3
 from tv2arr.storage import RIGA, Storage, now_stamp, retention_cutoff
 
 PASSWORD = "temporary-test-password"
@@ -480,8 +480,53 @@ class IntegrationTest(unittest.TestCase):
         self.service.scan_lock.acquire()
         self.service._scan()
 
-    def test_default_sources_include_tv3_apollo_and_replay(self):
-        self.assertEqual(set(Service(self.db).sources), {"tv3", "apollo", "replay"})
+    def test_default_sources(self):
+        self.assertEqual(set(Service(self.db).sources), {"tv3", "apollo", "replay", "kinobize"})
+
+    def test_kinobize_retries_failed_details_then_matches_once_and_preserves_catalogue(self):
+        self.service.sources = {kinobize.SLUG: kinobize}
+        self.connect()
+        self.search_queries.clear()  # Exclude Seerr's connection check.
+        url = kinobize.ORIGIN + "/lv/repertuars/filmas/filma/78"
+        schedule = f"""
+            <div class="schedule grid repertoire"><ul><li>
+              <a href="{url}"><p class="title">Filma 104</p></a>
+            </li></ul></div>
+        """
+        detail = f"""
+            <meta property="og:url" content="{url}">
+            <div class="article movie">
+              <div class="head"><h1>Filma 104</h1><div class="slogan">Original 104</div></div>
+              <p class="key">Gads:</p><p class="value">2024</p>
+            </div>
+        """
+        calls = []
+
+        def respond(request):
+            calls.append(str(request.url))
+            if str(request.url) == kinobize.URL:
+                return httpx.Response(200, text=schedule)
+            self.assertEqual(str(request.url), url)
+            return httpx.Response(503) if calls.count(url) == 1 else httpx.Response(200, text=detail)
+
+        self.service.source_transport = httpx.MockTransport(respond)
+        self.scan_all()
+        self.assertFalse(self.db.movie(1)["enriched"])
+        self.assertFalse(self.search_queries)
+        self.scan_all()
+        self.scan_all()
+        movie = self.db.movie(1)
+        self.assertEqual((movie["source_id"], movie["year"], movie["tmdb_id"]), ("78", 2024, 104))
+        self.assertEqual(self.search_queries, ["Original 104", "Filma 104"])
+        self.assertEqual(calls.count(url), 2)
+        response = self.browser.get("/movies/1")
+        self.assertIn("View on Kino Bize", response.get_data(as_text=True))
+        self.assertIn(kinobize.ORIGIN, response.headers["Content-Security-Policy"])
+        schedule = "<html>Maintenance</html>"
+        self.scan_all()
+        self.assertTrue(self.db.movie(1)["present"])
+        event = self.db.rows("SELECT * FROM events ORDER BY id DESC LIMIT 1")[0]
+        self.assertEqual((event["source"], event["success"]), ("kinobize", 0))
 
     def save_source_choices(self, **choices):
         return self.browser.post("/settings?tab=sources", data={
@@ -491,22 +536,24 @@ class IntegrationTest(unittest.TestCase):
     def test_source_settings_list_every_source_and_save_without_seerr(self):
         self.enable_apollo()
         self.enable_replay()
+        self.service.sources[kinobize.SLUG] = kinobize
         self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": PASSWORD})
         page = BeautifulSoup(self.browser.get("/settings?tab=sources").data, "html.parser")
         self.assertEqual(page.select_one('.section-tabs [aria-current="page"]').get_text(), "Sources")
         self.assertEqual([legend.get_text() for legend in page.select("legend")],
-                         [tv3.NAME, apollo.NAME, replay.NAME])
-        for slug in ("tv3", "apollo", "replay"):
+                         [tv3.NAME, apollo.NAME, replay.NAME, kinobize.NAME])
+        for slug in ("tv3", "apollo", "replay", "kinobize"):
             self.assertTrue(page.select_one(f'input[name="{slug}_hd"]').has_attr("checked"))
             self.assertFalse(page.select_one(f'input[name="{slug}_4k"]').has_attr("checked"))
         self.assertEqual(self.browser.post("/settings?tab=sources").status_code, 403)
-        response = self.save_source_choices(tv3_hd="on", apollo_4k="on")
+        response = self.save_source_choices(tv3_hd="on", apollo_4k="on", kinobize_hd="on", kinobize_4k="on")
         self.assertIn("Source settings saved", response.get_data(as_text=True))
         self.assertFalse(self.db.settings()["url"])
         restarted = Service(Storage(self.db.path))
         self.assertEqual(restarted.request_qualities("tv3"), (False,))
         self.assertEqual(restarted.request_qualities("apollo"), (True,))
         self.assertEqual(restarted.request_qualities("replay"), ())
+        self.assertEqual(restarted.request_qualities("kinobize"), (False, True))
         self.assertEqual(self.browser.get("/settings?tab=unknown").status_code, 404)
 
     def test_request_settings_keep_source_choices_and_secret(self):
