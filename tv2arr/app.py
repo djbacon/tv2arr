@@ -2,7 +2,7 @@ import hmac
 import json
 import os
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from threading import Thread
@@ -31,6 +31,9 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         ADMIN_PASSWORD=os.environ.get("TV2ARR_ADMIN_PASSWORD", ""),
         LAN_IP=os.environ.get("TV2ARR_LAN_IP", "127.0.0.1"),
         LAN_CIDR=os.environ.get("TV2ARR_LAN_CIDR", "127.0.0.0/8"),
+        SESSION_COOKIE_NAME="tv2arr_session",
+        PERMANENT_SESSION_LIFETIME=timedelta(days=365),
+        SESSION_REFRESH_EACH_REQUEST=True,
         SESSION_COOKIE_SECURE=os.environ.get("TV2ARR_SECURE_COOKIE") == "1",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
@@ -66,11 +69,16 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
 
     @app.before_request
     def require_lan_and_session():
+        # Check the peer before any endpoint can renew the persistent cookie.
+        if session.get("authenticated") and session.get("client_ip") != request.remote_addr:
+            session.clear()
         try:
             client = ip_address(request.remote_addr or "")
         except ValueError:
+            session.clear()
             abort(403)
         if not client.is_loopback and client not in network:
+            session.clear()
             abort(403)
         if request.endpoint in {"static", "health", "app_version"}:
             return None
@@ -134,7 +142,9 @@ def create_app(config=None, *, start_scheduler=True, service_factory=Service):
         if request.method == "POST":
             if hmac.compare_digest(request.form.get("password", "").encode(), password.encode()):
                 session.clear()
+                session.permanent = True
                 session["authenticated"] = True
+                session["client_ip"] = request.remote_addr
                 return redirect(url_for("dashboard"), code=303)
             return render_template("login.html", title="Sign in", error="Incorrect password."), 401
         if session.get("authenticated"):

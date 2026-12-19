@@ -1,6 +1,7 @@
 import json
 import re
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -1317,6 +1318,85 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(len(self.db.rows("SELECT * FROM events WHERE kind='Maintenance'")), 1)
         self.assertEqual(self.service.request(1), "Already requested in Seerr")
         self.assertEqual(len(self.posts), 1)
+
+    def sign_in_on_lan(self):
+        self.browser.environ_base["REMOTE_ADDR"] = "192.168.2.7"
+        response = self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": PASSWORD})
+        self.assertEqual(response.status_code, 303)
+        return response
+
+    def test_login_persists_across_restarts_only_for_the_same_browser_and_peer(self):
+        response = self.sign_in_on_lan()
+        cookie_name = self.app.config["SESSION_COOKIE_NAME"]
+        cookie = self.browser.get_cookie(cookie_name)
+        self.assertIsNotNone(cookie.expires)
+        self.assertTrue(cookie.http_only)
+        self.assertEqual(cookie.same_site, "Strict")
+        self.assertIn("Expires=", response.headers["Set-Cookie"])
+
+        restarted = create_app(self.config, start_scheduler=False, service_factory=self.service_factory)
+        browser = restarted.test_client()
+        browser.environ_base["REMOTE_ADDR"] = "192.168.2.7"
+        self.assertEqual(browser.get("/").location, "/login")
+        browser.set_cookie(cookie_name, cookie.value)
+        self.assertEqual(browser.get("/").status_code, 200)
+        browser.environ_base["REMOTE_ADDR"] = "192.168.2.8"
+        response = browser.get("/", headers={"X-Forwarded-For": "192.168.2.7"})
+        self.assertEqual(response.location, "/login")
+        self.assertIsNone(browser.get_cookie(cookie_name))
+        browser.environ_base["REMOTE_ADDR"] = "192.168.2.7"
+        self.assertEqual(browser.get("/").location, "/login")
+
+    def test_remembered_login_renews_until_a_year_of_inactivity(self):
+        start = time.time()
+        self.sign_in_on_lan()
+        for days in (300, 600):
+            with patch("time.time", return_value=start + timedelta(days=days).total_seconds()):
+                self.assertEqual(self.browser.get("/settings").status_code, 200)
+        with patch("time.time", return_value=start + timedelta(days=966).total_seconds()):
+            self.assertEqual(self.browser.get("/settings").location, "/login")
+
+    def test_failed_password_does_not_create_persistent_login(self):
+        self.browser.environ_base["REMOTE_ADDR"] = "192.168.2.7"
+        response = self.browser.post("/login", data={"csrf": self.csrf("/login"), "password": "wrong"})
+        self.assertEqual(response.status_code, 401)
+        self.assertIsNone(self.browser.get_cookie(self.app.config["SESSION_COOKIE_NAME"]).expires)
+        self.assertEqual(self.browser.get("/").location, "/login")
+
+    def test_changed_ip_cannot_submit_form_with_previous_csrf_token(self):
+        self.sign_in_on_lan()
+        token = self.csrf("/settings?tab=requests")
+        self.browser.environ_base["REMOTE_ADDR"] = "192.168.2.8"
+        response = self.browser.post("/settings?tab=requests", data={
+            "csrf": token, "interval": 12, "limit": 4, "mode": "auto",
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.db.settings()["mode"], "manual")
+        self.assertEqual(self.browser.get("/login").status_code, 200)
+
+    def test_public_endpoints_cannot_renew_login_from_another_ip(self):
+        for peer, status in (("192.168.2.8", 200), ("192.168.3.8", 403), ("invalid", 403)):
+            with self.subTest(peer=peer):
+                self.sign_in_on_lan()
+                response = self.browser.get("/version", environ_overrides={"REMOTE_ADDR": peer})
+                self.assertEqual(response.status_code, status)
+                self.assertIsNone(self.browser.get_cookie(self.app.config["SESSION_COOKIE_NAME"]))
+                self.assertEqual(self.browser.get("/").location, "/login")
+
+    def test_logout_and_password_change_end_remembered_login(self):
+        self.sign_in_on_lan()
+        name = self.app.config["SESSION_COOKIE_NAME"]
+        cookie = self.browser.get_cookie(name)
+        self.browser.post("/logout", data={"csrf": self.csrf("/")})
+        self.assertIsNone(self.browser.get_cookie(name))
+        self.assertEqual(self.browser.get("/").location, "/login")
+
+        changed = create_app(self.config | {"ADMIN_PASSWORD": PASSWORD + "-new"},
+                             start_scheduler=False, service_factory=self.service_factory)
+        browser = changed.test_client()
+        browser.environ_base["REMOTE_ADDR"] = "192.168.2.7"
+        browser.set_cookie(name, cookie.value)
+        self.assertEqual(browser.get("/").location, "/login")
 
     def test_lan_allowlist_uses_peer_address(self):
         external = self.browser.get("/health", environ_overrides={"REMOTE_ADDR": "192.168.3.5"},

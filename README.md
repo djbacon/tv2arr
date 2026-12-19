@@ -12,6 +12,8 @@ tv2arr watches the latest movies section of [TV3 Play](https://play.tv3.lv/filma
 
 Compose publishes the UI on the configured host IPv4 address and the app checks the connection's source IP against the configured subnet. This setup expects Docker Engine on Linux with LAN client addresses preserved. Use a Docker-aware ingress firewall to permit that subnet and block guest, WAN, and other networks. Keep router port forwarding and public tunnels disabled for this port. Verify both a permitted LAN connection and rejection from outside the subnet. The default Compose UI uses HTTP on the trusted LAN.
 
+After you sign in, tv2arr remembers this browser across browser and server restarts while the client keeps the same LAN IP. The cookie expires after one year without a request. Each request renews it. Sign out to forget this browser. Changing the administrator password, clearing cookies or connecting from a different IP requires a new sign-in. A different browser at the same IP still needs the password.
+
 ## Scans and requests
 
 - Scans run every six hours by default. Movie lookup runs as part of a scan and starts shortly after you connect or successfully retest Seerr. Movies from the first scan are eligible for automatic requests too.
