@@ -151,6 +151,10 @@ def normalize(title):
     return "".join(c for c in unicodedata.normalize("NFKC", title).casefold() if c.isalnum())
 
 
+def release_year(value):
+    return int(value) if re.fullmatch(r"[12]\d{3}", str(value)) else None
+
+
 def find_candidates(api, listing, title_override=""):
     original = listing["original_title"]
     localized = listing["title"]
@@ -159,6 +163,8 @@ def find_candidates(api, listing, title_override=""):
 
     by_id = {}
     exact = set()
+    adjacent = set()
+    year = release_year(listing["year"])
     listing_names = {normalize(title) for title in (original, localized) if title}
     listing_names.discard("")
     queries = [(original, "en"), (localized, "lv")] if original else [(localized, "lv")]
@@ -166,10 +172,18 @@ def find_candidates(api, listing, title_override=""):
         for movie in api.search(title, locale):
             by_id.setdefault(movie["id"], movie)
             names = {normalize(movie["title"]), normalize(movie["originalTitle"])}
-            if listing_names & names and str(listing["year"]) == movie["year"]:
+            candidate_year = release_year(movie["year"])
+            if year is None or candidate_year is None or listing_names.isdisjoint(names):
+                continue
+            difference = abs(year - candidate_year)
+            if difference == 0:
                 exact.add(movie["id"])
-    candidates = sorted(by_id.values(), key=lambda movie: movie["id"] not in exact)
-    return candidates[:12], next(iter(exact)) if len(exact) == 1 else None
+            elif difference == 1:
+                adjacent.add(movie["id"])
+    # Check uniqueness across both languages before limiting the displayed results.
+    best = exact or adjacent
+    candidates = sorted(by_id.values(), key=lambda movie: movie["id"] not in best)
+    return candidates[:12], next(iter(best)) if len(best) == 1 else None
 
 
 def existing_request(movie, is4k=False):

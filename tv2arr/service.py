@@ -12,7 +12,7 @@ from .storage import RIGA, now_stamp
 from .titles import movie_title
 
 log = logging.getLogger(__name__)
-MATCHING_REVISION = 2
+MATCHING_REVISION = 3
 MISSING_RETRY_SECONDS = 24 * 3600
 
 
@@ -160,9 +160,9 @@ class Service:
     def match(self, listing, source, web, api, catalogue):
         if not listing["enriched"]:
             listing = self.enrich(listing, source, web, catalogue)
-        candidates, exact = find_candidates(api, listing)
-        if exact:
-            self.db.save_match(listing["id"], api.movie(exact), auto=True)
+        candidates, selected = find_candidates(api, listing)
+        if selected:
+            self.db.save_match(listing["id"], api.movie(selected), auto=True)
         else:
             self.db.write(
                 """UPDATE listings SET match_state=?, tmdb_id=NULL, matched_title=NULL,

@@ -772,6 +772,7 @@ class IntegrationTest(unittest.TestCase):
 
     def test_replay_language_gate_and_preview_mode(self):
         self.enable_replay()
+        self.replay_items[0]["year"] = 2023  # Seerr reports 2024.
         self.connect("auto")
         for language, state in (("en", "ready"), ("lv", "ready"), ("fr", "excluded"), ("", "review")):
             with self.subTest(language=language):
@@ -780,6 +781,7 @@ class IntegrationTest(unittest.TestCase):
                 self.posts.clear()
                 self.movie_language = language
                 self.service.scan_source(replay)
+                self.assertEqual(self.db.movie(1)["auto_match"], 1)
                 self.assertEqual(self.db.movie(1)["match_state"], state)
                 self.assertEqual(bool(self.posts), state == "ready")
         self.db.write("DELETE FROM listings")
@@ -1505,13 +1507,13 @@ class IntegrationTest(unittest.TestCase):
         with self.service.scan_lock:
             self.assertFalse(self.service.seerr_lookup_due(self.db.settings()))
             self.db.write(
-                """UPDATE listings SET match_state='review', tmdb_id=NULL,
+                """UPDATE listings SET match_state='review', tmdb_id=NULL, year=2023,
                    matched_title=NULL, language=NULL, auto_match=0 WHERE id=1"""
             )
             self.assertNotEqual(self.db.movie(1)["candidates"], "[]")
             self.db.save_match(2, {"id": 999, "title": "Manual selection", "originalLanguage": "lv"})
             self.db.save_match(3, {"id": 103, "title": "Excluded", "originalLanguage": "fr"})
-            self.db.set_config("scan_matching_revision", 0)
+            self.db.set_config("scan_matching_revision", 2)
 
         self.service.schedule_tick(now_stamp())
         with self.service.scan_lock:
