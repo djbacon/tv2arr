@@ -13,7 +13,7 @@ from .storage import RIGA, now_stamp
 from .titles import movie_title
 
 log = logging.getLogger(__name__)
-MATCHING_REVISION = 3
+MATCHING_REVISION = 4
 MISSING_RETRY_SECONDS = 24 * 3600
 DEFAULT_SOURCES = (tv3, apollo, replay, kinobize, forumcinemas, kinogalerija)
 

@@ -1034,6 +1034,25 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual([p["mediaId"] for p in self.posts], [101, 102, 103])
         self.assertEqual(self.db.rows("SELECT count(*) FROM history")[0][0], 3)
 
+    def test_telpa_unaccented_title_matches_czech_movie_without_requesting_it(self):
+        self.enable_replay()
+        self.replay_items[0].update(title="Ziemassvētku zvaigzne", originalTitle="O vanocni hvezde", year=2020)
+        self.connect("auto")
+        self.movie_language = "cs"
+        self.movie_original_title = "O vánoční hvězdě"
+        movie = {
+            "id": 103, "title": "The Christmas Star", "originalTitle": self.movie_original_title,
+            "year": "2020", "language": "cs",
+        }
+        with patch.object(Seerr, "search", return_value=[movie]):
+            self.service.scan_source(replay)
+        listing = self.db.movie(1)
+        self.assertEqual(listing["tmdb_id"], 103)
+        self.assertEqual(listing["auto_match"], 1)
+        self.assertEqual(listing["matched_original_title"], "O vánoční hvězdě")
+        self.assertEqual(listing["match_state"], "excluded")
+        self.assertEqual(self.posts, [])
+
     def test_replay_language_gate_and_preview_mode(self):
         self.enable_replay()
         self.replay_items[0]["year"] = 2023  # Seerr reports 2024.
@@ -1794,7 +1813,7 @@ class IntegrationTest(unittest.TestCase):
             self.assertNotEqual(self.db.movie(1)["candidates"], "[]")
             self.db.save_match(2, {"id": 999, "title": "Manual selection", "originalLanguage": "lv"})
             self.db.save_match(3, {"id": 103, "title": "Excluded", "originalLanguage": "fr"})
-            self.db.set_config("scan_matching_revision", 2)
+            self.db.set_config("scan_matching_revision", 3)
 
         self.service.schedule_tick(now_stamp())
         with self.service.scan_lock:

@@ -35,6 +35,15 @@ class MatchingTest(unittest.TestCase):
         self.api.search.return_value = [dict(self.match, title="Magic Water", originalTitle="Other")]
         self.assertEqual(find_candidates(self.api, self.listing)[1], 2)
 
+    def test_different_ids_with_equivalent_accented_titles_require_review(self):
+        self.api.search.side_effect = [[self.match], [dict(self.match, id=3, originalTitle="Dzivais udens")]]
+        self.assertIsNone(find_candidates(self.api, self.listing)[1])
+
+    def test_non_latin_letters_stay_distinct(self):
+        listing = dict(self.listing, original_title="Мой дом")
+        self.api.search.return_value = [dict(self.match, originalTitle="Мои дом")]
+        self.assertIsNone(find_candidates(self.api, listing)[1])
+
     def test_distant_or_missing_year_requires_review(self):
         for year in (1995, 2007, 2011, None):
             with self.subTest(year=year):

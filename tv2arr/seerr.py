@@ -148,7 +148,15 @@ def poster_url(movie):
 
 
 def normalize(title):
-    return "".join(c for c in unicodedata.normalize("NFKC", title).casefold() if c.isalnum())
+    letters = []
+    for char in unicodedata.normalize("NFKC", title).casefold():
+        if not char.isalnum():
+            continue
+        # Sources may omit Latin accents. Decomposing every script would also merge й and и.
+        if not char.isascii() and unicodedata.name(char, "").startswith("LATIN "):
+            char = unicodedata.normalize("NFD", char)[0]
+        letters.append(char)
+    return "".join(letters)
 
 
 def release_year(value):
